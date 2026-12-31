@@ -29,6 +29,8 @@ import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -143,7 +145,7 @@ public class FloatingDotService extends Service {
 
     private Notification buildNotification() {
         Notification.Builder b = new Notification.Builder(this, CHANNEL_ID);
-        b.setSmallIcon(android.R.drawable.ic_menu_compass);
+        b.setSmallIcon(R.drawable.ic_notification);
         b.setContentTitle("帮我点手机");
         b.setContentText("小白点在你身边，点一下就能用");
         b.setOngoing(true);
@@ -358,10 +360,11 @@ public class FloatingDotService extends Service {
     private LinearLayout makeCard() {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        GradientDrawable bg = Ui.round(0xFFFFFFFF, Ui.dp(this, 28));
+        GradientDrawable bg = Ui.gradient(GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{0xFFFFFFFF, 0xFFF7FAFD}, Ui.dp(this, 32), Ui.dp(this, 1), 0xFFE6EDF5);
         card.setBackground(bg);
-        card.setElevation(Ui.dp(this, 14));
-        card.setPadding(Ui.dp(this, 18), Ui.dp(this, 18), Ui.dp(this, 18), Ui.dp(this, 16));
+        card.setElevation(Ui.dp(this, 16));
+        card.setPadding(Ui.dp(this, 18), Ui.dp(this, 20), Ui.dp(this, 18), Ui.dp(this, 18));
         return card;
     }
 
@@ -369,20 +372,21 @@ public class FloatingDotService extends Service {
         closePanels();
         int cardW = Ui.dp(this, 320);
         LinearLayout card = makeCard();
-        TextView title = Ui.center(Ui.text(this, "你要做什么？", 23, Ui.INK, true));
+        TextView title = Ui.center(Ui.text(this, "今天想做什么？", 23, Ui.INK, true));
         card.addView(title, Ui.matchWrap());
-        TextView sub = Ui.center(Ui.text(this, "点一下大图标", 14, Ui.GRAY, false));
-        card.addView(sub, Ui.margins(this, Ui.matchWrap(), 0, 2, 0, 10));
+        TextView sub = Ui.center(Ui.text(this, "点一下大图标，我来帮你", 14, Ui.GRAY, false));
+        card.addView(sub, Ui.margins(this, Ui.matchWrap(), 0, 3, 0, 12));
 
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER);
-        row.addView(optionView("🚕", "打车", 0xFFFFF3E0, this::handleTaxi), optionParams(6, 6));
-        row.addView(optionView("🎥", "视频", 0xFFE8F5E9, this::handleVideo), optionParams(6, 6));
+        row.addView(optionView(R.drawable.ic_action_taxi, "打车",
+                0xFFFFFBF4, 0xFFFFECD6, 0xFFFFDDBA, 0xFFFFC266, 0xFFFF8A3D, this::handleTaxi), optionParams(5, 5));
+        row.addView(optionView(R.drawable.ic_action_video, "视频",
+                0xFFF3FDF9, 0xFFDDF6EC, 0xFFBFEADB, 0xFF3DD9B0, 0xFF0D9488, this::handleVideo), optionParams(5, 5));
         card.addView(row, Ui.matchWrap());
 
-        int estH = Ui.dp(this, 235);
-        WindowManager.LayoutParams lp = cardLp(cardW, ViewGroup.LayoutParams.WRAP_CONTENT, Math.round(screenH * 0.34f));
+        WindowManager.LayoutParams lp = cardLp(cardW, ViewGroup.LayoutParams.WRAP_CONTENT, Math.round(screenH * 0.28f));
         try {
             wm.addView(card, lp);
             panelView = card;
@@ -390,26 +394,46 @@ public class FloatingDotService extends Service {
             Log.e(TAG, "showPanel failed: " + e);
             return;
         }
-        TtsSpeaker.get(this).speak("你要做什么？点一下打车，或者视频。");
+        TtsSpeaker.get(this).speak("今天想做什么？点一下打车，或者视频。");
     }
 
     private LinearLayout.LayoutParams optionParams(int left, int right) {
-        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, Ui.dp(this, 138), 1f);
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, Ui.dp(this, 150), 1f);
         p.setMargins(Ui.dp(this, left), 0, Ui.dp(this, right), 0);
         return p;
     }
 
-    private View optionView(String emoji, String label, int bgColor, Runnable action) {
+    private View optionView(int iconRes, String label, int bgStart, int bgEnd, int border,
+                            int badgeStart, int badgeEnd, Runnable action) {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setGravity(Gravity.CENTER);
-        box.setBackground(Ui.round(bgColor, Ui.dp(this, 22)));
+        box.setPadding(Ui.dp(this, 4), Ui.dp(this, 11), Ui.dp(this, 4), Ui.dp(this, 8));
+        box.setBackground(Ui.gradient(GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{bgStart, bgEnd}, Ui.dp(this, 24), Ui.dp(this, 1), border));
+        box.setElevation(Ui.dp(this, 2));
         box.setClickable(true);
         box.setFocusable(true);
-        TextView icon = Ui.center(Ui.text(this, emoji, 46, Ui.INK, false));
+        box.setContentDescription(label);
+
+        FrameLayout badge = new FrameLayout(this);
+        badge.setBackground(Ui.ovalGradient(new int[]{badgeStart, badgeEnd}));
+        badge.setElevation(Ui.dp(this, 5));
+        ImageView icon = new ImageView(this);
+        icon.setImageResource(iconRes);
+        icon.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        badge.addView(icon, new FrameLayout.LayoutParams(Ui.dp(this, 46), Ui.dp(this, 46), Gravity.CENTER));
+        LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(Ui.dp(this, 80), Ui.dp(this, 80));
+        badgeLp.gravity = Gravity.CENTER_HORIZONTAL;
+        box.addView(badge, badgeLp);
+
         TextView name = Ui.center(Ui.text(this, label, 23, Ui.INK, true));
-        box.addView(icon, Ui.matchWrap());
-        box.addView(name, Ui.margins(this, Ui.matchWrap(), 0, 2, 0, 0));
+        LinearLayout.LayoutParams nameLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        nameLp.gravity = Gravity.CENTER_HORIZONTAL;
+        nameLp.topMargin = Ui.dp(this, 7);
+        box.addView(name, nameLp);
         box.setOnClickListener(v -> action.run());
         return box;
     }
@@ -438,7 +462,7 @@ public class FloatingDotService extends Service {
                     17, Ui.GRAY, false));
             msg.setPadding(0, Ui.dp(this, 18), 0, Ui.dp(this, 16));
             card.addView(msg, Ui.matchWrap());
-            Button ok = bigButton("知道了", 0xFFECEFF1, Ui.INK);
+            Button ok = bigButton("知道了", 0xFFEEF2F6, Ui.INK, R.drawable.ic_check);
             ok.setOnClickListener(v -> closePanels());
             card.addView(ok, Ui.margins(this, Ui.matchWrap(), 0, 0, 0, 0));
             showCard(card, contactsView, cardW, Math.round(screenH * 0.34f));
@@ -457,7 +481,7 @@ public class FloatingDotService extends Service {
             TextView more = Ui.center(Ui.text(this, "只显示前 8 位，其他的请让家人调整顺序", 13, Ui.GRAY, false));
             card.addView(more, Ui.margins(this, Ui.matchWrap(), 0, 6, 0, 0));
         }
-        Button cancel = bigButton("算了，不打了", 0xFFECEFF1, Ui.INK);
+        Button cancel = bigButton("算了，不打了", 0xFFEEF2F6, Ui.INK, R.drawable.ic_close);
         cancel.setOnClickListener(v -> closePanels());
         card.addView(cancel, Ui.margins(this, Ui.matchWrap(), 0, 12, 0, 0));
         showCard(card, contactsView, cardW, Math.round(screenH * 0.20f));
@@ -478,16 +502,15 @@ public class FloatingDotService extends Service {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setBackground(Ui.round(0xFFF5F7FA, Ui.dp(this, 18)));
-        row.setPadding(Ui.dp(this, 12), Ui.dp(this, 8), Ui.dp(this, 12), Ui.dp(this, 8));
-        row.setMinimumHeight(Ui.dp(this, 68));
+        row.setBackground(Ui.gradient(GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{0xFFFCFDFF, 0xFFF2F6FA}, Ui.dp(this, 20), Ui.dp(this, 1), 0xFFE4EBF3));
+        row.setPadding(Ui.dp(this, 12), Ui.dp(this, 9), Ui.dp(this, 12), Ui.dp(this, 9));
+        row.setMinimumHeight(Ui.dp(this, 70));
         row.setClickable(true);
+        row.setContentDescription(displayName(c));
 
         TextView avatar = Ui.center(Ui.text(this, avatarChar(c.nickname), 24, Color.WHITE, true));
-        GradientDrawable circle = new GradientDrawable();
-        circle.setShape(GradientDrawable.OVAL);
-        circle.setColor(avatarColor(c.id + c.nickname));
-        avatar.setBackground(circle);
+        avatar.setBackground(Ui.ovalGradient(Ui.avatarGradient(c.id + c.nickname)));
         LinearLayout.LayoutParams ap = new LinearLayout.LayoutParams(Ui.dp(this, 48), Ui.dp(this, 48));
         row.addView(avatar, ap);
 
@@ -497,8 +520,12 @@ public class FloatingDotService extends Service {
         np.setMargins(Ui.dp(this, 14), 0, Ui.dp(this, 8), 0);
         row.addView(name, np);
 
-        TextView arrow = Ui.text(this, "›", 28, Ui.GRAY, false);
-        row.addView(arrow);
+        ImageView arrow = new ImageView(this);
+        arrow.setImageResource(R.drawable.ic_chevron_right);
+        arrow.setColorFilter(0xFF94A3B8);
+        arrow.setContentDescription("打开");
+        LinearLayout.LayoutParams arrowLp = new LinearLayout.LayoutParams(Ui.dp(this, 24), Ui.dp(this, 24));
+        row.addView(arrow, arrowLp);
         return row;
     }
 
@@ -507,24 +534,31 @@ public class FloatingDotService extends Service {
         return new String(Character.toChars(s.trim().codePointAt(0)));
     }
 
-    private int avatarColor(String seed) {
-        int[] colors = {0xFF1E88E5, 0xFF43A047, 0xFFFB8C00, 0xFF8E24AA, 0xFF00897B, 0xFFD81B60, 0xFF3949AB, 0xFF6D4C41};
-        int h = seed == null ? 0 : seed.hashCode();
-        return colors[Math.floorMod(h, colors.length)];
-    }
-
     private void showConfirm(Contact c) {
         closePanels();
         int cardW = Ui.dp(this, 326);
         LinearLayout card = makeCard();
+
+        FrameLayout badge = new FrameLayout(this);
+        badge.setBackground(Ui.ovalGradient(new int[]{0xFF3DD9B0, 0xFF0D9488}));
+        badge.setElevation(Ui.dp(this, 5));
+        ImageView badgeIcon = new ImageView(this);
+        badgeIcon.setImageResource(R.drawable.ic_action_video);
+        badgeIcon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        badge.addView(badgeIcon, new FrameLayout.LayoutParams(Ui.dp(this, 36), Ui.dp(this, 36), Gravity.CENTER));
+        LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(Ui.dp(this, 64), Ui.dp(this, 64));
+        badgeLp.gravity = Gravity.CENTER_HORIZONTAL;
+        badgeLp.bottomMargin = Ui.dp(this, 8);
+        card.addView(badge, badgeLp);
+
         TextView title = Ui.center(Ui.text(this, "给" + c.nickname + "打微信视频，\n对吗？", 24, Ui.INK, true));
-        title.setPadding(0, Ui.dp(this, 6), 0, Ui.dp(this, 4));
+        title.setPadding(0, Ui.dp(this, 2), 0, Ui.dp(this, 2));
         card.addView(title, Ui.matchWrap());
 
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
-        Button yes = bigButton("打视频", 0xFF2E7D32, Color.WHITE);
-        Button no = bigButton("算了", 0xFFECEFF1, Ui.INK);
+        Button yes = bigButton("打视频", 0xFF0F9D8A, Color.WHITE, R.drawable.ic_action_video);
+        Button no = bigButton("算了", 0xFFEEF2F6, Ui.INK, R.drawable.ic_close);
         LinearLayout.LayoutParams yp = new LinearLayout.LayoutParams(0, Ui.dp(this, 78), 1f);
         yp.setMargins(0, Ui.dp(this, 16), Ui.dp(this, 6), 0);
         LinearLayout.LayoutParams np = new LinearLayout.LayoutParams(0, Ui.dp(this, 78), 1f);
@@ -544,7 +578,7 @@ public class FloatingDotService extends Service {
             closePanels();
             TtsSpeaker.get(this).speak("好的，不打了。");
         });
-        WindowManager.LayoutParams lp = cardLp(cardW, ViewGroup.LayoutParams.WRAP_CONTENT, Math.round(screenH * 0.36f));
+        WindowManager.LayoutParams lp = cardLp(cardW, ViewGroup.LayoutParams.WRAP_CONTENT, Math.round(screenH * 0.29f));
         try {
             wm.addView(card, lp);
             confirmView = card;
@@ -555,7 +589,7 @@ public class FloatingDotService extends Service {
         TtsSpeaker.get(this).speak("给" + c.nickname + "打微信视频，对吗？对的话，点绿色的打视频。");
     }
 
-    private Button bigButton(String label, int bg, int fg) {
+    private Button bigButton(String label, int bg, int fg, int iconRes) {
         Button b = new Button(this);
         b.setText(label);
         b.setTextSize(21);
@@ -568,6 +602,7 @@ public class FloatingDotService extends Service {
         b.setMinimumHeight(Ui.dp(this, 74));
         b.setPadding(Ui.dp(this, 10), Ui.dp(this, 10), Ui.dp(this, 10), Ui.dp(this, 10));
         b.setStateListAnimator(null);
+        Ui.setButtonIcon(b, iconRes, fg, 22);
         return b;
     }
 

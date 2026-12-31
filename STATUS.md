@@ -37,14 +37,17 @@
 
 | 项目 | 结果 | 证据（`artifacts/` 内为本机私有产物，已忽略不提交） |
 |---|---|---|
-| 构建 | 更名后 `assembleDebug` **BUILD SUCCESSFUL in 20s**（AGP 8.5.2 / Gradle 8.7 / compileSdk 34 / JDK 21，仅 deprecation 提示） | `build-rename-01.log`；APK `android/app/build/outputs/apk/debug/app-debug.apk`，148,387 字节 |
+| 最新构建 | 换启动图标与现代化界面后：`assembleDebug` **BUILD SUCCESSFUL in 22s**（33 tasks，4 executed；AGP 8.5.2 / Gradle 8.7 / compileSdk 34 / JDK 21） | `build-ui-02.log`；APK `android/app/build/outputs/apk/debug/app-debug.apk`，470,914 字节（2026-12-31 15:03:13） |
 | 安装与包信息 | `adb install -r` 成功；`aapt dump badging` 显示 `application-label:'帮我点手机'`、launchable-activity `com.tapforme.assistant.MainActivity`、package `com.momhelper`、versionName 0.1.0 | 命令输出；界面截图 `app-main-renamed.png` |
 | 更名后界面与权限 | 标题「帮我点手机」、新副标题、悬浮窗已开启、无障碍已连接、小白点已运行；白点可见；Key 显示已保存 | `app-main-renamed.png`；`cmd status`：`overlay=true`、`accessibility_enabled=true`、`accessibility_connected=true`、`dot_running=true`、`has_key=true`、`contacts=1`、`dial_gate_open=false`、`agent_running=false` |
 | 升级数据保留 | 从旧包 `install -r` 后，原先加密保存的 Key 仍可用（`has_key=true`），测试联系人仍为 1 个 | `cmd status`、`cmd contacts` |
 | 更名后微信视频干跑回归 | 联系人「梁（测试）」（微信显示名「梁」）：`status=dry_run_ready`，7 loops / 5 actions；流程 搜索 → 粘贴「梁」→ 点结果 → 识别会话标题一致 → 点「+」→ 定位「视频通话」→ 被演练闸门拦下；**未真正拨出** | `run-rename-dry-01.json` |
+| 启动图标与现代化界面 | 原生启动器截图里出现新「帮我点手机」橙底白笑脸图标；设置页品牌头图、带图标按钮、渐变卡片与联系人头像、悬浮菜单打车/视频磁贴、联系人行与确认卡均真机截图目视正常 | `ui-settings-mid-01.png`、`ui-main-final.png`、`ui-panel-new-01.png`、`ui-contacts-new-01.png`、`ui-confirm-new-01.png`、`ui-settings-mid-02.png` |
+| 新界面确认 → 微信视频干跑 | 在重装后的最终包上由悬浮确认卡「打视频」真实触发引擎：`status=dry_run_ready`、7 loops / 5 actions；执行期间截图可见微信前台与红色「停」钮；**未真正拨出**（`dial_gate_open=false`） | `ui-running-new-01.png`、`run-ui-new-01.json` |
+| 点红色「停」钮取消 | 再次由确认卡启动后约 2.8 s 点击红点「停」：`status=cancelled`、`actions=0`、`loops=1`、`error=用户点了停止`；随后截图白点已恢复正常头像、微信面板上显示“正在停下…”，没有通话 | `run-cancel-ui-01.json`、`ui-after-cancel-new-01.png` |
 | 更早的微信干跑 | 在更名前同一套逻辑跑到 `dry_run_ready`：7 loops / 5 actions，约 22.5 s；面板有「视频通话」且候选按钮坐标为测试截图 720×1560 下的 `[446,1078]` | `run-dry-05.json`；步骤截图 `trace-05-step-001/004/006/007.jpg`（更名后未重新拉取命名空间下的逐步截图） |
 | 模型视觉决策探针 | debug `ask` 在主屏幕返回正确 JSON 动作（点开桌面文件夹），一次请求 3.552 s，tokens 5190 / 87 / 20（prompt / completion / reasoning） | `probe-home/latest_decision.json` 等早期探针输出 |
-| 取消路径 | 干跑开始约 4.5 s 后发 `cancel`：最终 `status=cancelled`、`actions=0`、`loops=1`、`model_calls=1`，error 记录为用户停止；未产生真实外部动作 | 更名前 dry-run 调试记录；更名后代码路径未变、未重跑此专项 |
+| 取消路径 | 更名前广播 `cancel` 与更名后点界面红色「停」钮均已验证：最终 `status=cancelled`、`actions=0`、`loops=1`，error 记录为用户停止；未产生真实外部动作 | 更名前 dry-run 调试记录；更名后界面取消见 `run-cancel-ui-01.json` |
 | 中文 TTS | 更名前：manifest 增加 `TTS_SERVICE` 查询后，logcat 出现 `TTS ready, langResult=0 engine=com.xiaomi.mibrain.speech`，`cmd speak` 触发系统 TTS 与音频输出；未做人耳听音验收。更名后只发过一次 `speak`，adb shell 拆词导致日志仅记到首字，**不能据此判定复验通过**；manifest 查询保留 | 更名前 logcat 记录、`app-main-tts.png` |
 | 安全边界实测 | 策略在默认闸门关闭时不会把「视频通话」点击交给执行器；`run-rename-dry-01.json` 的该步记录为演练拦截，联系人和会话未出现真实通话 | `run-rename-dry-01.json` |
 
@@ -54,7 +57,7 @@
 - **滴滴打车**：菜单入口仅占位；未加载过完整叫车流程，也不会下单/支付。设备上的滴滴还停在首次启动的《协议与规则》同意页；未代用户同意协议或登录。
 - **其他微信版本/机型**：只在微信 8.0.81 + 上述小米机型上实测；微信更新可能改变按钮位置、面板或页面文案，届时可能安全失败。
 - **TTS 听感与无障碍提示**：引擎绑定和输出有日志证据，但没有真人听音；TTS 依赖设备中文引擎。
-- **发布就绪**：没有 release 签名构建、自动化测试/CI、许可证；debug 探针只在 debug 构建，但正式发布前应审计/移除；`applicationId` 与内部 legacy 标识尚待迁移。
+- **发布就绪**：许可证已采用 MIT；但还没有 release 签名构建、自动化测试/CI；debug 探针只在 debug 构建，正式发布前应审计/移除；`applicationId` 与内部 legacy 标识尚待迁移。
 - 更名后的逐步截图文件名在 `run-rename-dry-01.json` 中有记录，但本次只从设备拉取了 `run.json` 做核对。
 
 ## 关键文件

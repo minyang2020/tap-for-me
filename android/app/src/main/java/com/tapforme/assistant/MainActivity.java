@@ -20,6 +20,7 @@ import android.view.ViewGroup;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -62,22 +63,37 @@ public class MainActivity extends Activity {
         scroll.addView(root);
         setContentView(scroll);
 
-        root.addView(Ui.text(this, "帮我点手机", 30, Ui.INK, true));
-        root.addView(Ui.text(this, "TapForMe · 给长辈的手机小帮手 · 原型 0.1 · 本机直连模型", 14, Ui.GRAY, false),
-                Ui.margins(this, Ui.matchWrap(), 0, 2, 0, 4));
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        ImageView brandIcon = new ImageView(this);
+        brandIcon.setImageResource(R.drawable.ic_notification);
+        brandIcon.setColorFilter(Color.WHITE);
+        brandIcon.setBackground(Ui.ovalGradient(new int[]{0xFFFFB067, 0xFFF97316}));
+        brandIcon.setPadding(Ui.dp(this, 10), Ui.dp(this, 10), Ui.dp(this, 10), Ui.dp(this, 10));
+        brandIcon.setElevation(Ui.dp(this, 4));
+        brandIcon.setContentDescription("帮我点手机");
+        header.addView(brandIcon, new LinearLayout.LayoutParams(Ui.dp(this, 52), Ui.dp(this, 52)));
+        LinearLayout titleCol = new LinearLayout(this);
+        titleCol.setOrientation(LinearLayout.VERTICAL);
+        titleCol.setPadding(Ui.dp(this, 12), 0, 0, 0);
+        titleCol.addView(Ui.text(this, "帮我点手机", 28, Ui.INK, true));
+        titleCol.addView(Ui.text(this, "TapForMe · 给长辈的手机小帮手 · 原型 0.1", 13, Ui.GRAY, false));
+        header.addView(titleCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        root.addView(header, Ui.margins(this, Ui.matchWrap(), 0, 4, 0, 8));
 
         // ---------------- 1. permissions
-        root.addView(sectionTitle("一、准备工作"));
+        root.addView(sectionTitle("一、准备工作", R.drawable.ic_shield));
         LinearLayout prep = Ui.card(this, Color.WHITE, 18, 16);
         overlayStatus = Ui.text(this, "悬浮窗：检查中…", 16, Ui.INK, true);
         prep.addView(overlayStatus);
-        overlayBtn = Ui.button(this, "开启悬浮窗权限", 0xFFE3F2FD, 0xFF1565C0);
+        overlayBtn = Ui.button(this, "开启悬浮窗权限", 0xFFE8F1FF, 0xFF2563EB, R.drawable.ic_eye);
         overlayBtn.setOnClickListener(v -> openOverlaySettings());
         prep.addView(overlayBtn, Ui.margins(this, Ui.matchWrap(), 0, 8, 0, 12));
 
         accessStatus = Ui.text(this, "无障碍：检查中…", 16, Ui.INK, true);
         prep.addView(accessStatus);
-        accessBtn = Ui.button(this, "去开启无障碍服务（帮我点手机）", 0xFFE3F2FD, 0xFF1565C0);
+        accessBtn = Ui.button(this, "开启无障碍服务（帮我点手机）", 0xFFE8F1FF, 0xFF2563EB, R.drawable.ic_shield);
         accessBtn.setOnClickListener(v -> openAccessibilitySettings());
         prep.addView(accessBtn, Ui.margins(this, Ui.matchWrap(), 0, 8, 0, 12));
 
@@ -85,8 +101,8 @@ public class MainActivity extends Activity {
 
         LinearLayout startRow = new LinearLayout(this);
         startRow.setOrientation(LinearLayout.HORIZONTAL);
-        startBtn = Ui.button(this, "启动小白点", Ui.GREEN, Color.WHITE);
-        stopBtn = Ui.button(this, "停止小白点", 0xFFECEFF1, Ui.INK);
+        startBtn = Ui.button(this, "启动小白点", Ui.GREEN, Color.WHITE, R.drawable.ic_play);
+        stopBtn = Ui.button(this, "停止小白点", 0xFFEEF2F6, Ui.INK, R.drawable.ic_stop);
         LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.4f);
         sp.setMargins(0, Ui.dp(this, 12), Ui.dp(this, 5), 0);
         LinearLayout.LayoutParams stp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
@@ -99,7 +115,7 @@ public class MainActivity extends Activity {
         root.addView(prep, Ui.margins(this, Ui.matchWrap(), 0, 0, 0, 8));
 
         // ---------------- 2. model
-        root.addView(sectionTitle("二、大模型（火山方舟 Agent Plan）"));
+        root.addView(sectionTitle("二、大模型（火山方舟 Agent Plan）", R.drawable.ic_bolt));
         LinearLayout model = Ui.card(this, Color.WHITE, 18, 16);
         model.addView(label("接口地址"));
         endpointEt = editText(Prefs.getEndpoint(this), false, InputType.TYPE_TEXT_VARIATION_URI);
@@ -118,8 +134,8 @@ public class MainActivity extends Activity {
 
         LinearLayout modelRow = new LinearLayout(this);
         modelRow.setOrientation(LinearLayout.HORIZONTAL);
-        saveBtn = Ui.button(this, "保存模型配置", Ui.GREEN, Color.WHITE);
-        testBtn = Ui.button(this, "测试模型（文字）", 0xFFE3F2FD, 0xFF1565C0);
+        saveBtn = Ui.button(this, "保存模型配置", Ui.GREEN, Color.WHITE, R.drawable.ic_check);
+        testBtn = Ui.button(this, "测试模型", 0xFFE8F1FF, 0xFF2563EB, R.drawable.ic_bolt);
         LinearLayout.LayoutParams bp1 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         bp1.setMargins(0, Ui.dp(this, 10), Ui.dp(this, 5), 0);
         LinearLayout.LayoutParams bp2 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
@@ -130,13 +146,13 @@ public class MainActivity extends Activity {
         saveBtn.setOnClickListener(v -> saveConfig());
         testBtn.setOnClickListener(v -> testModel());
 
-        modelResult = Ui.text(this, "还没有测试。保存后可点“测试模型（文字）”，确认 Key 和模型能通。", 13, Ui.GRAY, false);
+        modelResult = Ui.text(this, "还没有测试。保存后可点“测试模型”，确认 Key 和模型能通。", 13, Ui.GRAY, false);
         modelResult.setPadding(0, Ui.dp(this, 10), 0, 0);
         model.addView(modelResult);
         root.addView(model, Ui.margins(this, Ui.matchWrap(), 0, 0, 0, 8));
 
         // ---------------- 3. contacts
-        root.addView(sectionTitle("三、常用联系人（给谁打视频）"));
+        root.addView(sectionTitle("三、常用联系人（给谁打视频）", R.drawable.ic_person_add));
         LinearLayout contacts = Ui.card(this, Color.WHITE, 18, 16);
         contacts.addView(Ui.text(this, "昵称是操作时显示和念出来的称呼；微信显示名必须和微信里显示的一字不差。", 13, Ui.GRAY, false));
         contacts.addView(label("昵称，比如：妈妈、姐姐"));
@@ -149,7 +165,7 @@ public class MainActivity extends Activity {
         wxEt.setHint("微信显示名（用于查找，必须唯一）");
         wxEt.setHintTextColor(Ui.GRAY);
         contacts.addView(wxEt, Ui.margins(this, Ui.matchWrap(), 0, 4, 0, 8));
-        addContactBtn = Ui.button(this, "添加联系人", Ui.GREEN, Color.WHITE);
+        addContactBtn = Ui.button(this, "添加联系人", Ui.GREEN, Color.WHITE, R.drawable.ic_person_add);
         addContactBtn.setOnClickListener(v -> addContact());
         contacts.addView(addContactBtn, Ui.margins(this, Ui.matchWrap(), 0, 2, 0, 8));
         contactsBox = new LinearLayout(this);
@@ -158,7 +174,7 @@ public class MainActivity extends Activity {
         root.addView(contacts, Ui.margins(this, Ui.matchWrap(), 0, 0, 0, 8));
 
         // ---------------- 4. progress
-        root.addView(sectionTitle("四、当前进度（实话实说）"));
+        root.addView(sectionTitle("四、当前进度（实话实说）", R.drawable.ic_check));
         LinearLayout progress = Ui.card(this, 0xFFFFF8E1, 18, 16);
         progress.addView(Ui.text(this,
                 "已接通：小白点、拖动贴边、打车/视频菜单、常用联系人、语音播报、无障碍采集、截图编号、方舟视觉决策，以及微信视频演练（默认停在“视频通话”按钮前，不会真的拨出）。\n\n"
@@ -169,10 +185,20 @@ public class MainActivity extends Activity {
         root.addView(Ui.center(Ui.text(this, "本机原型 · 屏幕截图只发送给你配置的模型接口，用于当次决策\nAPI Key 只保存在本机；公开发布前仍需完成安全审计", 12, Ui.GRAY, false)));
     }
 
-    private TextView sectionTitle(String s) {
-        TextView t = Ui.text(this, s, 19, 0xFF1565C0, true);
-        t.setPadding(0, Ui.dp(this, 16), 0, Ui.dp(this, 8));
-        return t;
+    private View sectionTitle(String s, int iconRes) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, Ui.dp(this, 16), 0, Ui.dp(this, 8));
+        ImageView icon = new ImageView(this);
+        icon.setImageResource(iconRes);
+        icon.setColorFilter(0xFF0D9488);
+        row.addView(icon, new LinearLayout.LayoutParams(Ui.dp(this, 21), Ui.dp(this, 21)));
+        TextView t = Ui.text(this, s, 18, 0xFF0F766E, true);
+        LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tp.leftMargin = Ui.dp(this, 8);
+        row.addView(t, tp);
+        return row;
     }
 
     private TextView label(String s) {
@@ -213,7 +239,7 @@ public class MainActivity extends Activity {
         accessBtn.setText(enabled ? "无障碍已开启（点此查看系统设置）" : "去开启无障碍服务（帮我点手机）");
 
         boolean running = FloatingDotService.isRunning();
-        startBtn.setText(running ? "小白点运行中（点此重启）" : "启动小白点");
+        startBtn.setText(running ? "重启小白点" : "启动小白点");
         stopBtn.setEnabled(running);
         stopBtn.setAlpha(running ? 1f : 0.45f);
 
@@ -395,15 +421,13 @@ public class MainActivity extends Activity {
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
             row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setBackground(Ui.round(0xFFF7F9FC, Ui.dp(this, 14)));
-            row.setPadding(Ui.dp(this, 10), Ui.dp(this, 8), Ui.dp(this, 10), Ui.dp(this, 8));
+            row.setBackground(Ui.gradient(GradientDrawable.Orientation.TOP_BOTTOM,
+                    new int[]{0xFFFCFDFF, 0xFFF2F6FA}, Ui.dp(this, 18), Ui.dp(this, 1), 0xFFE4EBF3));
+            row.setPadding(Ui.dp(this, 10), Ui.dp(this, 8), Ui.dp(this, 8), Ui.dp(this, 8));
 
             TextView av = Ui.center(Ui.text(this, firstChar(c.nickname), 19, Color.WHITE, true));
-            GradientDrawable circle = new GradientDrawable();
-            circle.setShape(GradientDrawable.OVAL);
-            circle.setColor(0xFF1E88E5);
-            av.setBackground(circle);
-            row.addView(av, new LinearLayout.LayoutParams(Ui.dp(this, 40), Ui.dp(this, 40)));
+            av.setBackground(Ui.ovalGradient(Ui.avatarGradient(c.id + c.nickname)));
+            row.addView(av, new LinearLayout.LayoutParams(Ui.dp(this, 44), Ui.dp(this, 44)));
 
             LinearLayout texts = new LinearLayout(this);
             texts.setOrientation(LinearLayout.VERTICAL);
@@ -412,17 +436,13 @@ public class MainActivity extends Activity {
             texts.addView(Ui.text(this, "微信显示名：" + c.wechatName, 13, Ui.GRAY, false));
             row.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-            Button del = new Button(this);
-            del.setText("删除");
+            Button del = Ui.button(this, "删除", 0xFFFFF1F2, Ui.RED, R.drawable.ic_delete);
             del.setTextSize(13);
-            del.setTextColor(Ui.RED);
-            del.setAllCaps(false);
-            del.setBackground(Ui.round(0xFFFFEBEE, Ui.dp(this, 10)));
-            del.setPadding(Ui.dp(this, 10), Ui.dp(this, 4), Ui.dp(this, 10), Ui.dp(this, 4));
-            del.setMinHeight(Ui.dp(this, 40));
-            del.setMinimumHeight(Ui.dp(this, 40));
+            del.setPadding(Ui.dp(this, 10), Ui.dp(this, 6), Ui.dp(this, 10), Ui.dp(this, 6));
+            del.setMinHeight(Ui.dp(this, 42));
+            del.setMinimumHeight(Ui.dp(this, 42));
             del.setMinimumWidth(0);
-            del.setStateListAnimator(null);
+            del.setElevation(0);
             del.setOnClickListener(v -> {
                 List<Contact> cur = new ArrayList<>(Prefs.getContacts(this));
                 List<Contact> next = new ArrayList<>();
