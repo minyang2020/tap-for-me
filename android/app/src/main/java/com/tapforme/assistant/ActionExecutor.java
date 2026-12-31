@@ -42,22 +42,33 @@ public final class ActionExecutor {
     /** Resolve a decision's target to raw screen pixels inside the snapshot that produced it. */
     public static int[] pointFor(ScreenSnapshot snap, AgentDecision d) {
         if (snap == null || d == null) return null;
-        if (d.x != null && d.y != null) {
+        return pointFor(snap, d.target, d.x, d.y);
+    }
+
+    /** Same mapping as {@link #pointFor(ScreenSnapshot, AgentDecision)} for the generic agent. */
+    public static int[] pointFor(ScreenSnapshot snap, ReActAction d) {
+        if (snap == null || d == null) return null;
+        return pointFor(snap, d.target, d.x, d.y);
+    }
+
+    private static int[] pointFor(ScreenSnapshot snap, Integer target, Integer x, Integer y) {
+        if (snap == null) return null;
+        if (x != null && y != null) {
             int imgW = Math.max(1, Math.round(snap.rawW * snap.scale));
             int imgH = Math.max(1, Math.round(snap.rawH * snap.scale));
-            if (d.x < 0 || d.x > imgW || d.y < 0 || d.y > imgH) return null;
-            int px = (int) Math.round(d.x / (double) snap.scale);
-            int py = (int) Math.round(d.y / (double) snap.scale);
+            if (x < 0 || x > imgW || y < 0 || y > imgH) return null;
+            int px = (int) Math.round(x / (double) snap.scale);
+            int py = (int) Math.round(y / (double) snap.scale);
             px = Math.max(0, Math.min(snap.rawW - 1, px));
             py = Math.max(0, Math.min(snap.rawH - 1, py));
             return new int[]{px, py};
         }
-        if (d.target != null) {
+        if (target != null) {
             JSONArray nodes = snap.json.optJSONArray("nodes");
             if (nodes == null) return null;
             for (int i = 0; i < nodes.length(); i++) {
                 JSONObject o = nodes.optJSONObject(i);
-                if (o == null || o.optInt("i", -1) != d.target) continue;
+                if (o == null || o.optInt("i", -1) != target) continue;
                 JSONArray b = o.optJSONArray("bounds");
                 if (b == null || b.length() != 4) return null;
                 int cx = (b.optInt(0) + b.optInt(2)) / 2;
@@ -99,6 +110,11 @@ public final class ActionExecutor {
         if ("left".equals(direction)) return gesture((int) (screenW * 0.78), cy, (int) (screenW * 0.22), cy, 320);
         if ("right".equals(direction)) return gesture((int) (screenW * 0.22), cy, (int) (screenW * 0.78), cy, 320);
         return new Outcome(false, "滑动方向无效");
+    }
+
+    /** Free-form swipe between two raw-screen points (used for precise drags / scrolls). */
+    public static Outcome swipe(int x1, int y1, int x2, int y2, long durationMs) {
+        return gesture(x1, y1, x2, y2, Math.max(50L, Math.min(1500L, durationMs)));
     }
 
     public static Outcome back() {

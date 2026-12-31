@@ -135,6 +135,8 @@ public final class AgentEngine {
             r.contactNickname = contact.nickname == null ? "" : contact.nickname;
             r.contactWechat = contact.wechatName == null ? "" : contact.wechatName;
         }
+        RunLog.info(app, "开始：给「" + displayName(contact) + "」打"
+                + (PolicyEngine.MODE_VOICE.equals(mode) ? "微信语音" : "微信视频"));
         JSONObject root = new JSONObject();
         JSONArray trace = new JSONArray();
         try {
@@ -169,6 +171,8 @@ public final class AgentEngine {
             try { FloatingDotService.refreshDot(); } catch (Throwable ignored) {}
             cancelRequested = false;
             cancelReason = "";
+            try { RunStorage.prune(app); } catch (Throwable ignored) {}
+            logFinal(app, r);
             if (listener != null) {
                 try { listener.onFinished(r); } catch (Exception e) { Log.w(TAG, "listener failed", e); }
             }
@@ -246,6 +250,7 @@ public final class AgentEngine {
             String imageName = String.format(Locale.ROOT, "step-%03d.jpg", loops);
             if (snap.annotated != null) {
                 try { saveJpeg(new File(dir(app), imageName), snap.annotated, 82); } catch (Exception ignored) {}
+                try { RunStorage.prune(app); } catch (Throwable ignored) {}
             }
             try { writeText(new File(dir(app), "latest_snapshot.json"), snap.json.toString(2)); } catch (Exception ignored) {}
 
@@ -539,6 +544,7 @@ public final class AgentEngine {
             r.actions = actions;
             retries = 0;
             feedback = "";
+            RunLog.info(app, "第 " + loops + " 步：" + stepText(d));
             if ("wait".equals(action)) {
                 waitStreak++;
                 if (waitStreak > MAX_WAIT_STREAK) {
@@ -637,6 +643,28 @@ public final class AgentEngine {
 
     private static String displayName(Contact c) {
         return c == null ? "" : (c.nickname == null || c.nickname.trim().isEmpty() ? c.wechatName : c.nickname);
+    }
+
+    /** One plain-language line describing a step, without logging any typed text. */
+    private static String stepText(AgentDecision d) {
+        if (d == null) return "";
+        String what = d.targetText == null ? "" : d.targetText.trim();
+        if ("tap".equals(d.action)) return what.isEmpty() ? "点了一下屏幕" : "点了「" + what + "」";
+        if ("type".equals(d.action)) return "准备输入文字";
+        if ("back".equals(d.action)) return "按了返回";
+        if ("swipe".equals(d.action)) return "滑动屏幕";
+        if ("wait".equals(d.action)) return "等了一下";
+        return d.action;
+    }
+
+    private static void logFinal(Context app, Result r) {
+        if (r == null) return;
+        String msg = r.message == null ? "" : r.message.trim();
+        if (msg.isEmpty()) msg = r.error == null ? "" : r.error;
+        if (STATUS_SUCCESS.equals(r.status)) RunLog.ok(app, "完成：" + msg);
+        else if (STATUS_DRY_RUN_READY.equals(r.status)) RunLog.warn(app, "演练：" + msg);
+        else if (STATUS_CANCELLED.equals(r.status)) RunLog.warn(app, "已停止：" + msg);
+        else RunLog.error(app, "没办成：" + msg);
     }
 
     private static String safe(String s) { return s == null ? "" : s; }

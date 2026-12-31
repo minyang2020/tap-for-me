@@ -44,6 +44,8 @@ import android.widget.Toast;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 /**
  * The always-present little floating dot. It owns all floating UI (dot, choice panel, contact list,
@@ -76,6 +78,8 @@ public class FloatingDotService extends Service {
     private View contactsView;
     private View confirmView;
     private View voiceView;
+    /** Non-null while a goal-driven agent's one-shot confirmation card is waiting for an answer. */
+    private Runnable pendingConfirmDismiss;
     private boolean hiddenForCapture = false;
     private ValueAnimator snapAnim;
     private int dotSize, screenW, screenH;
@@ -132,7 +136,8 @@ public class FloatingDotService extends Service {
     /** True while the dot is red: an agent task, speech listening or parsing is in progress. */
     public static boolean isBusy() {
         FloatingDotService s = INSTANCE;
-        return AgentEngine.isRunning() || (s != null && s.voiceState != VOICE_IDLE);
+        return AgentEngine.isRunning() || PhoneAgentEngine.isRunning()
+                || (s != null && s.voiceState != VOICE_IDLE);
     }
 
     public static void hideForCapture() {
@@ -192,6 +197,7 @@ public class FloatingDotService extends Service {
             return;
         }
         AgentEngine.cancel("用户点了首页的停下");
+        PhoneAgentEngine.cancel();
     }
 
     private void cancelEverything() {
@@ -203,6 +209,11 @@ public class FloatingDotService extends Service {
         if (AgentEngine.isRunning()) {
             AgentEngine.cancel("用户点了停");
             TtsSpeaker.get(this).speak("好的，马上停。");
+            return;
+        }
+        if (PhoneAgentEngine.isRunning()) {
+            PhoneAgentEngine.cancel();
+            TtsSpeaker.get(this).speak("好的，马上停。");
         }
     }
 
@@ -210,6 +221,7 @@ public class FloatingDotService extends Service {
     public void onCreate() {
         super.onCreate();
         INSTANCE = this;
+        RunStorage.prune(this);
         TtsSpeaker.get(this);
         if (!Settings.canDrawOverlays(this)) {
             Log.w(TAG, "FloatingDotService started without overlay permission; stopping");
@@ -263,14 +275,14 @@ public class FloatingDotService extends Service {
             if (intent.getBooleanExtra("show_panel", false)) {
                 handler.post(() -> {
                     if (dead) return;
-                    if (AgentEngine.isRunning() || voiceState != VOICE_IDLE) return;
+                    if (AgentEngine.isRunning() || PhoneAgentEngine.isRunning() || voiceState != VOICE_IDLE) return;
                     if (dotView == null) return; // permission missing / failed start
                     showPanel();
                 });
             } else if (intent.getBooleanExtra("start_voice", false)) {
                 handler.post(() -> {
                     if (dead || dotView == null) return;
-                    if (AgentEngine.isRunning() || voiceState != VOICE_IDLE) return;
+                    if (AgentEngine.isRunning() || PhoneAgentEngine.isRunning() || voiceState != VOICE_IDLE) return;
                     showPanel();
                 });
             }
@@ -287,6 +299,7 @@ public class FloatingDotService extends Service {
     public void onDestroy() {
         dead = true;
         AgentEngine.cancel("小白点服务被关闭");
+        PhoneAgentEngine.cancel();
         stopRecognizer();
         handler.removeCallbacksAndMessages(null);
         if (snapAnim != null) snapAnim.cancel();
@@ -371,7 +384,7 @@ public class FloatingDotService extends Service {
         @Override
         protected void onDraw(Canvas canvas) {
             float cx = getWidth() / 2f, cy = getHeight() / 2f;
-            boolean running = AgentEngine.isRunning() || voiceState != VOICE_IDLE;
+            boolean running = AgentEngine.isRunning() || PhoneAgentEngine.isRunning() || voiceState != VOICE_IDLE;
             boolean failed = !running && failedState;
             if (running || failed) {
                 float r = Math.max(Ui.dp(getContext(), 16), getWidth() / 2f - Ui.dp(getContext(), 1));
@@ -412,7 +425,7 @@ public class FloatingDotService extends Service {
         final Runnable longPress = new Runnable() {
             @Override public void run() {
                 if (moved || longPressed || dead) return;
-                if (AgentEngine.isRunning() || voiceState != VOICE_IDLE) return; // busy: a tap stops, don't close
+                if (AgentEngine.isRunning() || PhoneAgentEngine.isRunning() || voiceState != VOICE_IDLE) return; // busy: a tap stops, don't close
                 longPressed = true;
                 if (dotView != null) {
                     dotView.setPressed(false);
@@ -455,7 +468,11 @@ public class FloatingDotService extends Service {
                     v.setPressed(false);
                     if (longPressed) return true;
                     if (moved) snapToEdge();
-                    else if (AgentEngine.isRunning()) {
+                    else if (PhoneAgentEngine.isRunning()) {
+                        PhoneAgentEngine.cancel();
+                        TtsSpeaker.get(FloatingDotService.this).speak("好的，马上停。");
+                        Toast.makeText(FloatingDotService.this, "正在停下…", Toast.LENGTH_SHORT).show();
+                    } else if (AgentEngine.isRunning()) {
                         AgentEngine.cancel("用户点了小白点上的停");
                         TtsSpeaker.get(FloatingDotService.this).speak("好的，马上停。");
                         Toast.makeText(FloatingDotService.this, "正在停下…", Toast.LENGTH_SHORT).show();
@@ -516,7 +533,7 @@ public class FloatingDotService extends Service {
     // ---------------------------------------------------------------- panels
 
     private void togglePanel() {
-        if (AgentEngine.isRunning() || voiceState != VOICE_IDLE) {
+        if (AgentEngine.isRunning() || PhoneAgentEngine.isRunning() || voiceState != VOICE_IDLE) {
             cancelEverything();
             return;
         }
@@ -528,6 +545,11 @@ public class FloatingDotService extends Service {
     }
 
     private void closePanels() {
+        Runnable dismiss = pendingConfirmDismiss;
+        pendingConfirmDismiss = null;
+        if (dismiss != null) {
+            try { dismiss.run(); } catch (Exception ignored) {}
+        }
         removeViewQuietly(panelView);
         removeViewQuietly(contactsView);
         removeViewQuietly(confirmView);
@@ -790,6 +812,7 @@ public class FloatingDotService extends Service {
     private void handleTaxi() {
         closePanels();
         Log.i(TAG, "Taxi option tapped (prototype: skill not wired yet)");
+        RunLog.info(this, "点了「打车」：打车还没接入，这次没有叫车");
         Toast.makeText(this, "打车功能正在准备中，这次没有叫车", Toast.LENGTH_LONG).show();
         TtsSpeaker.get(this).speak("打车功能还在准备中，这次没有叫车。");
     }
@@ -960,6 +983,135 @@ public class FloatingDotService extends Service {
                 ? "打微信语音，对吗？对的话，点蓝色的打语音。" : "打微信视频，对吗？对的话，点绿色的打视频。"));
     }
 
+    /**
+     * Blocking one-shot confirmation for the goal-driven agent's tap_confirmed tool.
+     * Must be called from a background thread. Returns 1 = user confirmed, 0 = declined or
+     * dismissed, -1 = floating UI unavailable, -2 = timed out.
+     */
+    public static int askAgentConfirmation(String summary, String actionLabel, long timeoutMs) {
+        final FloatingDotService s = INSTANCE;
+        if (s == null || s.dead) return -1;
+        final CountDownLatch latch = new CountDownLatch(1);
+        final int[] answer = {0};
+        s.handler.post(() -> {
+            if (s.dead) { latch.countDown(); return; }
+            try {
+                s.showAgentConfirm(summary, actionLabel, yes -> {
+                    answer[0] = yes ? 1 : 2;
+                    latch.countDown();
+                });
+            } catch (Exception e) {
+                Log.e(TAG, "showAgentConfirm failed: " + e);
+                latch.countDown();
+            }
+        });
+        try {
+            if (!latch.await(timeoutMs, TimeUnit.MILLISECONDS)) {
+                s.handler.post(s::closePanels);
+                return -2;
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return -2;
+        }
+        return answer[0] == 1 ? 1 : 0;
+    }
+
+    /** Close a waiting agent confirmation card (used when the user presses stop). */
+    public static void dismissPendingConfirmation() {
+        final FloatingDotService s = INSTANCE;
+        if (s != null) s.handler.post(() -> {
+            if (s.pendingConfirmDismiss != null) s.closePanels();
+        });
+    }
+
+    /**
+     * The agent's generic confirmation card. It is intentionally different from the old call card:
+     * the title is the model's plain-language summary of this exact irreversible tap and is shown
+     * together with the button label. Any other way of closing the overlays counts as "no".
+     */
+    private void showAgentConfirm(String summary, String actionLabel, java.util.function.Consumer<Boolean> done) {
+        closePanels();
+        final int cardW = Ui.dp(this, 330);
+        final LinearLayout card = makeCard();
+        final boolean[] answered = {false};
+
+        FrameLayout badge = new FrameLayout(this);
+        badge.setBackground(Ui.ovalGradient(new int[]{0xFFFFB067, 0xFFFF7A2E}));
+        badge.setElevation(Ui.dp(this, 5));
+        ImageView ic = new ImageView(this);
+        ic.setImageResource(R.drawable.ic_shield);
+        ic.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        badge.addView(ic, new FrameLayout.LayoutParams(Ui.dp(this, 34), Ui.dp(this, 34), Gravity.CENTER));
+        LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(Ui.dp(this, 64), Ui.dp(this, 64));
+        badgeLp.gravity = Gravity.CENTER_HORIZONTAL;
+        badgeLp.bottomMargin = Ui.dp(this, 8);
+        card.addView(badge, badgeLp);
+
+        card.addView(Ui.center(Ui.text(this, "需要你确认", 12.5f, Ui.MUTED, true)), Ui.matchWrap());
+        TextView title = Ui.center(Ui.text(this, summary == null ? "" : summary.trim(), 21, Ui.INK, true));
+        title.setLineSpacing(Ui.dp(this, 3), 1f);
+        title.setPadding(0, Ui.dp(this, 4), 0, Ui.dp(this, 2));
+        card.addView(title, Ui.matchWrap());
+        String act = actionLabel == null ? "" : actionLabel.trim();
+        if (act.length() > 36) act = act.substring(0, 36) + "…";
+        if (!act.isEmpty()) {
+            card.addView(Ui.center(Ui.text(this, "要点的按钮：" + act, 13.5f, Ui.MUTED, false)),
+                    Ui.margins(this, Ui.matchWrap(), 0, 5, 0, 0));
+        }
+
+        Runnable dismiss = () -> {
+            if (answered[0]) return;
+            answered[0] = true;
+            pendingConfirmDismiss = null;
+            done.accept(false);
+        };
+        pendingConfirmDismiss = dismiss;
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        Button no = bigButton("算了", 0xFFEEF2F6, Ui.INK, R.drawable.ic_close);
+        Button yes = callButton("确认", new int[]{0xFF1BB9A0, 0xFF0B8B7C}, R.drawable.ic_check);
+        LinearLayout.LayoutParams np = new LinearLayout.LayoutParams(0, Ui.dp(this, 78), 1f);
+        np.setMargins(0, Ui.dp(this, 18), Ui.dp(this, 6), 0);
+        LinearLayout.LayoutParams yp = new LinearLayout.LayoutParams(0, Ui.dp(this, 78), 1f);
+        yp.setMargins(Ui.dp(this, 6), Ui.dp(this, 18), 0, 0);
+        row.addView(no, np);
+        row.addView(yes, yp);
+        card.addView(row, Ui.matchWrap());
+        no.setTextSize(24);
+        yes.setTextSize(24);
+
+        yes.setOnClickListener(v -> {
+            if (answered[0]) return;
+            answered[0] = true;
+            pendingConfirmDismiss = null;
+            closePanels();
+            done.accept(true);
+        });
+        no.setOnClickListener(v -> {
+            if (answered[0]) return;
+            answered[0] = true;
+            pendingConfirmDismiss = null;
+            closePanels();
+            TtsSpeaker.get(this).speak("好的，不做了。");
+            done.accept(false);
+        });
+
+        WindowManager.LayoutParams lp = cardLp(cardW, ViewGroup.LayoutParams.WRAP_CONTENT, Math.round(screenH * 0.20f));
+        try {
+            wm.addView(card, lp);
+            confirmView = card;
+        } catch (Exception e) {
+            Log.e(TAG, "showAgentConfirm addView failed: " + e);
+            pendingConfirmDismiss = null;
+            if (!answered[0]) { answered[0] = true; done.accept(false); }
+            return;
+        }
+        TtsSpeaker.get(this).speak("需要你确认：" + (summary == null ? "" : summary)
+                + "。确认的话，点绿色按钮；不想做就点算了。");
+    }
+
     /** Big gradient call button on the confirmation card (teal for video, blue for voice). */
     private Button callButton(String label, int[] colors, int iconRes) {
         Button b = new Button(this);
@@ -1007,7 +1159,7 @@ public class FloatingDotService extends Service {
      */
     private void beginVoiceHold() {
         if (dead) return;
-        if (AgentEngine.isRunning()) {
+        if (AgentEngine.isRunning() || PhoneAgentEngine.isRunning()) {
             Toast.makeText(this, "正在办另一件事，请稍等", Toast.LENGTH_SHORT).show();
             return;
         }
@@ -1227,9 +1379,11 @@ public class FloatingDotService extends Service {
             destroyRecognizerOnly();
             if (text.isEmpty()) {
                 pendingTranscript = null;
+                RunLog.warn(FloatingDotService.this, "没听清语音，请再说一次");
                 onVoiceFailed("没听清，您再说一次好吗？");
                 return;
             }
+            RunLog.info(FloatingDotService.this, "听到了：" + text);
             voicePartial = text;
             if (stillHolding) {
                 // The engine stopped on its own (e.g. the speaker paused). Keep the words and
@@ -1351,16 +1505,21 @@ public class FloatingDotService extends Service {
         Log.i(TAG, "voice: parsed intent=" + r.intent + " contactId=" + r.contactId
                 + " conf=" + r.confidence + " error=" + r.error);
         if (!r.ok()) {
+            RunLog.warn(this, "没听清语音，请再说一次");
             showVoiceMessageCard("没太听清，您再说一次好吗？", true);
             return;
         }
         if (VoiceCommandParser.INTENT_VIDEO.equals(r.intent) && r.contact != null) {
+            RunLog.info(this, "听懂了：" + (r.corrected == null || r.corrected.isEmpty() ? r.reply : r.corrected));
             showConfirm(r.contact, PolicyEngine.MODE_VIDEO);
         } else if (VoiceCommandParser.INTENT_VOICE.equals(r.intent) && r.contact != null) {
+            RunLog.info(this, "听懂了：" + (r.corrected == null || r.corrected.isEmpty() ? r.reply : r.corrected));
             showConfirm(r.contact, PolicyEngine.MODE_VOICE);
         } else if (VoiceCommandParser.INTENT_TAXI.equals(r.intent)) {
+            RunLog.info(this, "听懂了：想打车（打车还没接入）");
             handleTaxi();
         } else {
+            RunLog.info(this, "没听懂这句话，会再问一次");
             showVoiceMessageCard(r.reply, true);
         }
     }
@@ -1381,6 +1540,8 @@ public class FloatingDotService extends Service {
         final boolean allowDial = Prefs.isDialGateOpen(this);
         Log.i(TAG, "Call request confirmed for contact id=" + c.id + " mode=" + (voice ? "voice" : "video")
                 + " allowDial=" + allowDial);
+        RunLog.info(this, "你确认了：给「" + displayName(c) + "」打" + (voice ? "语音" : "视频")
+                + (allowDial ? "" : "（演练模式，不会真的拨出）"));
         failedState = false;
         Toast.makeText(this, "正在找「" + displayName(c) + "」…", Toast.LENGTH_SHORT).show();
         TtsSpeaker.get(this).speak("好的，正在给" + displayName(c) + (voice ? "打语音" : "打视频") + "，请稍等。");

@@ -154,6 +154,14 @@ public class SettingsActivity extends Activity {
         LinearLayout more = Ui.panel(this, 20, 14, 0);
         more.addView(moreRowAppearance());
         more.addView(Ui.divider(this));
+        more.addView(moreRow(R.drawable.ic_shield, 0xFFE4F7F1, 0xFF0F9D8A, "通用 Agent（实验）",
+                "目标驱动 · 自己看屏幕决定步骤 · 默认只演练",
+                v -> startActivity(new Intent(this, AgentPreviewActivity.class))));
+        more.addView(Ui.divider(this));
+        more.addView(moreRow(R.drawable.ic_eye, 0xFFEAF2FF, 0xFF3B82F6, "运行日志",
+                "它做了什么、结果怎样 · 截图只留最近 " + RunStorage.KEEP_SCREENSHOTS + " 张",
+                v -> startActivity(new Intent(this, LogActivity.class))));
+        more.addView(Ui.divider(this));
         more.addView(moreRow(R.drawable.ic_bolt, 0xFFEAF2FF, 0xFF3B82F6, "在线更新",
                 "当前版本 " + UpdateManager.currentVersionName(this) + " · 检查有没有新版本",
                 v -> startActivity(new Intent(this, UpdateActivity.class))));

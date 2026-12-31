@@ -49,6 +49,8 @@ public class MainActivity extends Activity {
         body.setOrientation(LinearLayout.VERTICAL);
         scroll.addView(body, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         setContentView(scroll);
+        // Keep the app's own debug screenshots small: drop old step images when the app opens.
+        RunStorage.prune(getApplicationContext());
         askRuntimePermissions();
     }
 

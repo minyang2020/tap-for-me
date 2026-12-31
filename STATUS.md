@@ -1,10 +1,29 @@
 # 帮我点手机（TapForMe）· 实现与真机验证状态
 
 更新时间：2026-12-31（Asia/Shanghai）  
-版本：**0.3.0**（versionCode 4）；上一版 0.2.1（versionCode 3）已发布 GitHub Release。  
+版本：**0.3.0**（versionCode 4，稳定版）；另有 **v0.4.0-preview 测试版（versionCode 5，已作为 GitHub Pre-release 发布，未真机验收）**。
 验证环境：Xiaomi Mi 10 Pro（`cmi`），Android 13 / SDK 33，屏幕 1080×2340，density 440；微信 8.0.81、滴滴 8.1.4。模型：火山方舟 Agent Plan `glm-5.3-flash`。语音识别：系统 `SpeechRecognizer`，实际服务 `com.xiaomi.mibrain.speech/.asr.AsrService`。
 
-> **当前结论**：真机上已验证——按住/语音解析出的“打视频”“打语音”经确认卡后，微信 8.0.81 能真实拨出，结果状态 `success`；演练闸门关闭时可停在点击前（`dry_run_ready`）；手机不在微信/目标聊天/搜索框有旧词等情况的恢复逻辑已实现。**0.3.0 的改动（去白边、长按说话、实时计时与识别文字）只完成编译与代码复核，尚未真机验收。** 滴滴打车仍是占位。在线更新的下载与安装尚未端到端真机走完。
+> **当前结论**：真机上已验证——按住/语音解析出的“打视频”“打语音”经确认卡后，微信 8.0.81 能真实拨出，结果状态 `success`；演练闸门关闭时可停在点击前（`dry_run_ready`）；手机不在微信/目标聊天/搜索框有旧词等情况的恢复逻辑已实现。**0.3.0 的改动（去白边、长按说话、实时计时与识别文字）只完成编译与代码复核，尚未真机验收。** 滴滴打车仍是占位。在线更新的下载与安装尚未端到端真机走完。**v0.4.0-preview 测试版已发布（Pre-release）：通用 Agent 已编译并通过 74 项独立 JVM 策略/解析断言，但没有真机跑过。**
+
+## v0.4.0-preview 测试版：通用 Agent（2026-12-31，实验，未真机；GitHub Pre-release 已发布）
+
+- **目标驱动、没有阶段机**：`PhoneAgentEngine.executeGoal(ctx, goal, listener)` 每轮重新截图 → 目标 + 最近 10 条历史 + 小本子 + 当前屏幕 → 模型从 12 个工具里选一个 → `ReActPolicy` 安全裁决 → `ActionExecutor` 执行 → 再截图。最多 40 轮 / 28 个动作 / 180 秒。详见 [docs/PHONE-AGENT-REACT-v0.4-preview.md](docs/PHONE-AGENT-REACT-v0.4-preview.md)。
+- **新文件**：`PhoneAgentEngine.java`、`ReActAction.java`、`ReActPolicy.java`、`ReActPrompt.java`、`AgentPreviewActivity.java`；`ActionExecutor` 增 `pointFor(ScreenSnapshot, ReActAction)` 与精确起止点 `swipe`；`Prefs` 增 `isPhoneAgentGateOpen` / `setPhoneAgentGateOpen`（key `react_gate_open`，默认 `false`）。
+- **工具**：`tap`、`long_press`、`type`（剪贴板 + 点输入框 + 长按弹菜单，粘贴由模型下一步自己点）、`swipe`（四向或 `from/to` + `duration_ms`）、`back`、`wait`、`open_app`（仅 `com.tencent.mm`）、`note`、`ask_user`（提问并结束本轮）、`tap_confirmed`、`finish`、`abort`。
+- **护栏**：只允许微信前台操作；非微信只允许 `open_app`/`note`/`ask_user`/`finish`/`abort`；系统权限/安装器/安全/设置包致命停止；普通点按命中真实后果词（呼叫、叫车、下单、确认订单、通话、发送、删除等）被拒并要求改 `tap_confirmed`；支付、密码、验证码、免密、开通、授权、同意、安装卸载、改账号等词永远禁止（确认也不放行）；`tap_confirmed` 在闸门关闭时返回 `dry_run_ready`，开启后仍每次弹通用确认卡（`FloatingDotService.askAgentConfirmation`），用户点「确认」才执行一次点击，点「算了」/其他方式关闭/75 秒超时均不执行。
+- **入口**：家人设置 → 更多 →「通用 Agent（实验）」；实验页可输入目标、开关闸门、开始/停止并查看结果；小白点变红 X 可停。旧通话入口仍走 `AgentEngine`，新引擎未接打车磁贴/语音，未自动播报；旧通话与通用引擎互斥、取消已联动。
+- **探针（仅 debug）**：`run_goal --es goal "…"`、`goal_result`、`cancel_goal`、`setreactgate --ez on true|false`；`status` 增 `react_gate_open` / `react_running` / `react_last_status`；`result` 附带 `react`。轨迹 `files/agent/react_run.json` 与 `react-step-NNN.jpg`。
+- **验证**：`gradle.bat :app:assembleDebug --offline -q` 成功（仅旧 API deprecation 提示），APK `artifacts/TapForMe-0.4.0-preview.apk` 753,660 字节（versionCode 5 / versionName `0.4.0-preview`）；`adb devices` 无设备。独立 JVM 测试 74 项全过（解析、白名单、闸门、确认卡关键词、误杀回归等）；测试目录为临时目录不在仓库，无 CI。
+- **明确限制**：未真机；确认卡 `summary`/`target_text` 由模型生成，没有独立 OCR/订单金额/车牌核对；`finish` 是模型自报，没有旧阶段机的代码级成功复验；关键词护栏不是完整语义安全；`ask_user` 不会自动续跑；滴滴小程序尚未实际跑通；仍是 debug 构建，未 commit/push/发版。
+
+## v0.4.0-preview 补充：运行日志与截图清理（2026-12-31，未真机）
+
+- **截图不再越积越多**：新增 `RunStorage`。旧引擎每步写 `files/agent/step-NNN.jpg`、新引擎写 `files/agent/react-step-NNN.jpg`；每次保存一步后、每轮结束以及 App/小白点启动时调用 `RunStorage.prune`，只保留最近 `KEEP_SCREENSHOTS = 4` 张步骤截图，其余删除，同时清掉 `files/agent`、`files/probe` 下残留的 `*.tmp`。只操作本应用私有目录，不碰系统相册。
+- **简明运行日志**：新增 `RunLog`，文件 `files/runlog.txt`，最多 120 行，每行 `MM-dd HH:mm:ss | 级别 | 消息`，级别为 信息/成功/提醒/错误。记录：开始的任务（通用 Agent 目标、给谁打视频/语音）、每一步做了什么（点了哪个按钮、长按、准备输入文字等）、需要确认、完成/演练/停止/失败结果；**不记录输入的文字内容、不记录 API Key**。旧通话引擎、通用引擎、语音识别与确认动作、打车占位点击都已接入。
+- **查看与清理**：家人设置 → 更多 →「运行日志」（`LogActivity`）显示截图数量/占用、日志条数，最新日志在上，空态有说明；按钮「清理截图」「清空日志」。debug 探针新增 `storage`、`clear_screenshots`、`clear_runlog`，`open` 新增 `agent`、`log`。
+- **项目临时文件已清理**：删除 `artifacts/` 下 118 个旧截图/日志/trace/旧 APK 及 4 个探针截图目录（约 29.4MB）、`android/.gradle`、`android/app/build` 中间产物、`android/build-err.log`、`%TEMP%\tapforme-verify`；`artifacts/` 只保留 `TapForMe-0.4.0-preview.apk`。`android/local.properties` 为构建配置，保留（已 gitignore）。
+- **待真机确认**：旧截图要等 App 或小白点下次启动/下一次运行才会自动清到 4 张（未连 ADB，无法远程触发）；运行日志页与清理按钮未真机点过；只保留 4 张是否够排查问题可按反馈调整 `KEEP_SCREENSHOTS`。
 
 ## 0.3.0 改动（2026-12-31，未经真机）
 
@@ -44,6 +63,7 @@
 ## 尚未验证 / 明确没做
 
 - **0.3.0 全部改动未真机验收**：长按说话计时/部分识别文字/松手出结果、圆形无白边悬浮点观感、长按收起、大小滑杆即时生效。
+- **v0.4-preview 通用 Agent 全部未真机验收**：模型在真实微信/滴滴小程序上的观察与坐标命中、`type` 粘贴链、长按、通用确认卡、取消联动、步数/耗时都未知；没有接入打车入口，没有真实验证过叫车流程；不要把它当作可下单/支付的完成品。
 - **在线更新端到端**：下载 → 校验 → 系统安装器确认 → 覆盖升级尚未真机走完；首次需用户授权“安装未知应用”；若签名不同会拒绝安装。
 - **恢复逻辑修复后的复测**：搜索框“清除”按钮识别与旧词防叠加只做了代码修改，未真机复测。
 - **其它页面截图**：大模型设置、联系人编辑、关于、外观、裁剪、在线更新等页面未逐页截图目视。
@@ -57,6 +77,7 @@
 - `android/app/src/main/java/com/tapforme/assistant/AgentEngine.java` — 阶段机、单步循环、复验、自动恢复、取消、轨迹。
 - `PolicyEngine.java` — 动作白名单、阶段规则、视频/语音模式校验、拨号闸门。
 - `AgentPrompt.java`、`AgentDecision.java` — 提示词与严格 JSON 解析（截图像素坐标制）。
+- `PhoneAgentEngine.java`、`ReActAction.java`、`ReActPolicy.java`、`ReActPrompt.java`、`AgentPreviewActivity.java` — v0.4-preview 目标驱动通用手机 Agent、工具解析、外置安全策略、Prompt 与实验入口。
 - `FloatingDotService.java` — 悬浮点绘制、长按收起/说话、主面板、确认卡、语音状态与结果、播报。
 - `VoiceCommandParser.java` — 语音文字纠错解析与本地校验。
 - `DotIcon.java`、`DotAppearanceActivity.java`、`CropActivity.java` — 圆形 Logo/自定义图片、大小、裁剪。
@@ -84,6 +105,12 @@ $component = 'com.momhelper/com.tapforme.assistant.DebugProbeReceiver'
 & $adb -s $serial shell am broadcast -a $action -n $component --es cmd run_voice --es contact '测试'
 & $adb -s $serial shell am broadcast -a $action -n $component --es cmd setdotsize --ei dp 72
 & $adb -s $serial shell am broadcast -a $action -n $component --es cmd check_update
+
+# v0.4-preview 通用 Agent（默认演练；setreactgate 打开后仍需逐次确认卡）
+& $adb -s $serial shell am broadcast -a $action -n $component --es cmd setreactgate --ez on false
+& $adb -s $serial shell am broadcast -a $action -n $component --es cmd run_goal --es goal '打开微信里的滴滴出行小程序，看看现在是什么页面。先不要叫车或下单。'
+& $adb -s $serial shell am broadcast -a $action -n $component --es cmd goal_result
+& $adb -s $serial shell am broadcast -a $action -n $component --es cmd cancel_goal
 
 # 演练：关掉拨号闸门（默认 true，确认后会真实拨出）
 & $adb -s $serial shell am broadcast -a $action -n $component --es cmd setdial --ez on false

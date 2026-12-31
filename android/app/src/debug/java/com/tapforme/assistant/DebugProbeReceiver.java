@@ -33,6 +33,7 @@ public class DebugProbeReceiver extends BroadcastReceiver {
         final String cmd = intent.getStringExtra("cmd") == null ? "status" : intent.getStringExtra("cmd");
         final String task = intent.getStringExtra("task");
         final String phase = intent.getStringExtra("phase");
+        final String goal = intent.getStringExtra("goal");
         final String text = intent.getStringExtra("text");
         final String key = intent.getStringExtra("key");
         new Thread(() -> {
@@ -109,6 +110,10 @@ public class DebugProbeReceiver extends BroadcastReceiver {
                         res.put("agent_running", AgentEngine.isRunning());
                         res.put("last_agent_status", AgentEngine.getLastResult() == null
                                 ? "" : AgentEngine.getLastResult().status);
+                        res.put("react_gate_open", Prefs.isPhoneAgentGateOpen(app));
+                        res.put("react_running", PhoneAgentEngine.isRunning());
+                        res.put("react_last_status", PhoneAgentEngine.getLastResult() == null
+                                ? "" : PhoneAgentEngine.getLastResult().status);
                         break;
                     }
                     case "contacts": {
@@ -148,9 +153,54 @@ public class DebugProbeReceiver extends BroadcastReceiver {
                         res.put("ok", true).put("dial_gate_open", Prefs.isDialGateOpen(app));
                         break;
                     }
+                    case "setreactgate": {
+                        boolean on = intent.getBooleanExtra("on", false);
+                        Prefs.setPhoneAgentGateOpen(app, on);
+                        res.put("ok", true).put("react_gate_open", Prefs.isPhoneAgentGateOpen(app));
+                        break;
+                    }
+                    case "run_goal": {
+                        if (PhoneAgentEngine.isRunning() || AgentEngine.isRunning()) {
+                            res.put("ok", false).put("started", false).put("error", "already_running");
+                            break;
+                        }
+                        String g = goal == null ? task : goal;
+                        if (g == null || g.trim().isEmpty()) {
+                            res.put("ok", false).put("started", false).put("error", "goal is empty");
+                            break;
+                        }
+                        final String finalGoal = g.trim();
+                        res.put("ok", true).put("started", true).put("goal", finalGoal)
+                                .put("react_gate_open", Prefs.isPhoneAgentGateOpen(app))
+                                .put("dial_gate_open", Prefs.isDialGateOpen(app));
+                        new Thread(() -> {
+                            PhoneAgentEngine.Result gr = PhoneAgentEngine.executeGoal(app, finalGoal, null);
+                            try { writeText(app, "react_result.json", gr.toJson().toString(2)); }
+                            catch (Exception ignored) {}
+                        }, "react-goal-debug").start();
+                        break;
+                    }
+                    case "cancel_goal": {
+                        PhoneAgentEngine.cancel();
+                        res.put("ok", true).put("react_running", PhoneAgentEngine.isRunning());
+                        break;
+                    }
+                    case "goal_result": {
+                        res.put("ok", true).put("react_running", PhoneAgentEngine.isRunning());
+                        res.put("last_status", PhoneAgentEngine.getLastResult() == null
+                                ? "" : PhoneAgentEngine.getLastResult().status);
+                        File gf = new File(app.getFilesDir(), "agent/react_run.json");
+                        if (gf.exists()) {
+                            try { res.put("react", new JSONObject(readTextFile(gf))); }
+                            catch (Exception e) { res.put("read_error", e.getClass().getSimpleName()); }
+                        } else {
+                            res.put("react", JSONObject.NULL);
+                        }
+                        break;
+                    }
                     case "run_video":
                     case "run_voice": {
-                        if (AgentEngine.isRunning()) {
+                        if (AgentEngine.isRunning() || PhoneAgentEngine.isRunning()) {
                             res.put("ok", false).put("started", false).put("error", "already_running");
                             break;
                         }
@@ -194,19 +244,31 @@ public class DebugProbeReceiver extends BroadcastReceiver {
                     }
                     case "cancel": {
                         AgentEngine.cancel("debug cancel");
-                        res.put("ok", true).put("agent_running", AgentEngine.isRunning());
+                        PhoneAgentEngine.cancel();
+                        res.put("ok", true).put("agent_running", AgentEngine.isRunning())
+                                .put("react_running", PhoneAgentEngine.isRunning());
                         break;
                     }
                     case "result": {
                         res.put("ok", true).put("agent_running", AgentEngine.isRunning());
+                        res.put("react_running", PhoneAgentEngine.isRunning());
                         res.put("last_status", AgentEngine.getLastResult() == null
                                 ? "" : AgentEngine.getLastResult().status);
+                        res.put("react_last_status", PhoneAgentEngine.getLastResult() == null
+                                ? "" : PhoneAgentEngine.getLastResult().status);
                         File f = new File(app.getFilesDir(), "agent/run.json");
                         if (f.exists()) {
                             try { res.put("agent", new JSONObject(readTextFile(f))); }
                             catch (Exception e) { res.put("read_error", e.getClass().getSimpleName()); }
                         } else {
                             res.put("agent", JSONObject.NULL);
+                        }
+                        File rf = new File(app.getFilesDir(), "agent/react_run.json");
+                        if (rf.exists()) {
+                            try { res.put("react", new JSONObject(readTextFile(rf))); }
+                            catch (Exception e) { res.put("react_read_error", e.getClass().getSimpleName()); }
+                        } else {
+                            res.put("react", JSONObject.NULL);
                         }
                         break;
                     }
@@ -255,6 +317,25 @@ public class DebugProbeReceiver extends BroadcastReceiver {
                         }
                         break;
                     }
+                    case "storage": {
+                        res.put("ok", true)
+                                .put("screenshot_count", RunStorage.countScreenshots(app))
+                                .put("screenshot_bytes", RunStorage.screenshotsBytes(app))
+                                .put("runlog_lines", RunLog.recent(app).size())
+                                .put("runlog", RunLog.exportText(app));
+                        break;
+                    }
+                    case "clear_screenshots": {
+                        int removed = RunStorage.clearScreenshots(app);
+                        res.put("ok", true).put("deleted", removed)
+                                .put("remaining", RunStorage.countScreenshots(app));
+                        break;
+                    }
+                    case "clear_runlog": {
+                        RunLog.clear(app);
+                        res.put("ok", true).put("remaining", RunLog.recent(app).size());
+                        break;
+                    }
                     case "check_update": {
                         UpdateManager.Info ui = UpdateManager.check(app);
                         res.put("ok", true).put("update", ui.toJson());
@@ -272,6 +353,8 @@ public class DebugProbeReceiver extends BroadcastReceiver {
                             case "appearance": cls = DotAppearanceActivity.class; break;
                             case "crop": cls = CropActivity.class; break;
                             case "update": cls = UpdateActivity.class; break;
+                            case "agent": cls = AgentPreviewActivity.class; break;
+                            case "log": cls = LogActivity.class; break;
                             default: cls = MainActivity.class; break;
                         }
                         Intent oi = new Intent(app, cls);

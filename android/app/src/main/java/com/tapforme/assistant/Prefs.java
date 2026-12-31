@@ -49,6 +49,7 @@ public final class Prefs {
     private static final String K_DOT_IMAGE = "dot_image_path";
     private static final String K_DOT_SIZE = "dot_size_dp";
     private static final String K_DIAL_GATE = "dial_gate_open";
+    private static final String K_REACT_GATE = "react_gate_open";
     public static final int DEFAULT_DOT_SIZE_DP = 60;
     public static final int MIN_DOT_SIZE_DP = 44;
     public static final int MAX_DOT_SIZE_DP = 88;
@@ -278,6 +279,19 @@ public final class Prefs {
 
     public static void setDialGateOpen(Context c, boolean open) {
         sp(c).edit().putBoolean(K_DIAL_GATE, open).apply();
+    }
+
+    /**
+     * Gate for irreversible actions proposed by the goal-driven agent (tap_confirmed only).
+     * Default OFF: runs rehearse up to the confirmation point and stop (dry_run_ready).
+     * Even when ON, every such tap still needs a fresh in-app confirmation card.
+     */
+    public static boolean isPhoneAgentGateOpen(Context c) {
+        return sp(c).getBoolean(K_REACT_GATE, false);
+    }
+
+    public static void setPhoneAgentGateOpen(Context c, boolean open) {
+        sp(c).edit().putBoolean(K_REACT_GATE, open).apply();
     }
 
     public static List<Contact> getContacts(Context c) {
