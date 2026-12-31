@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="logo/tapforme-lockup-horizontal.png" alt="TapForMe · 帮我点手机" width="780">
+</p>
+
 # 帮我点手机 · TapForMe
 
 一个给长辈用的安卓小助手：屏幕上常驻一个会笑的小白点，点开后只有「打车」「视频」两件事。选联系人、确认之后，由手机上的智能体看屏幕、一步步点进微信，把视频电话拨出去。
@@ -7,6 +11,21 @@
 仓库地址：<https://github.com/minyang2020/tap-for-me>（公开源码，采用 MIT License）。
 
 > **项目状态：0.1 原型，尚不能当作成品给长辈长期使用。** 已真机验证微信视频流程能走到「视频通话」按钮前并安全停下；真实拨出默认关闭、尚未做真人拨出验收。滴滴打车目前是占位，不会叫车或下单。详见 [STATUS.md](STATUS.md)。
+
+## 品牌标识
+
+三套标识由剪映生成，合起来是一套完整的品牌组：暖橙渐变里一颗微笑的小白点，外面荡开两圈涟漪，像一次轻轻的点击。
+
+| 主图标（A） | 横版组合（B） | 单色线稿（C） |
+| :---: | :---: | :---: |
+| <img src="logo/tapforme-icon-1024.png" width="120" alt="主图标：暖橙圆角方形里的微笑小白点和两圈涟漪"> | <img src="logo/tapforme-lockup-horizontal.png" width="280" alt="TapForMe 帮我点手机 横版组合"> | <img src="logo/tapforme-mark-mono.png" width="120" alt="暖橙线条的单色线稿徽标"> |
+| `logo/tapforme-icon-1024.png` | `logo/tapforme-lockup-horizontal.png` | `logo/tapforme-mark-mono.png` |
+
+- **A 做主 Logo**：已接入 Android 启动图标（含圆形版本）；另提供 512px 的 `logo/tapforme-icon-512.png` 可用于 GitHub 头像等场景。
+- **B 做横版组合**：放在本页页眉；深暖棕文字配透明底，适合浅色背景，不直接放在深色底上。
+- **C 做单色小徽标**：暖橙线条透明底，深浅背景与极小尺寸都能用；另提供 256px 的 `logo/tapforme-mark-mono-256.png` 方便做徽标或站点图标。
+
+完整文件清单、尺寸与使用注意见 [logo/README.md](logo/README.md)。
 
 ## 为什么做
 
@@ -57,6 +76,8 @@ android/                             纯 Java + Android 平台 API，无第三�
     Prefs.java / TtsSpeaker.java / Ui.java / Contact.java
   app/src/debug/                     仅调试构建：adb 可触发的探针广播
 tools/adb_pull_app.js               从 debug 应用私有目录二进制安全地拉文件
+logo/                               三套品牌标识（A 主图标 / B 横版组合 / C 单色线稿）
+android/app/src/main/res/mipmap-*/  由 A 生成的 Android 启动图标（含圆形版本）
 ```
 
 ## 构建
@@ -123,6 +144,7 @@ Windows 下可设 `$env:ADB = '...\platform-tools\adb.exe'`，或设置 `ANDROID
 
 - [x] 项目更名、包名与文档统一、忽略私人运行产物、移除硬编码本机签名路径、补充构建脚本与 README。
 - [x] **选定开源许可证**：采用 [MIT License](LICENSE)，全文见 `LICENSE`。
+- [x] 完成三套品牌标识，并将 A 接入 Android 启动图标、B 接入 README 页眉。
 - [ ] 将沿用的旧 `applicationId` `com.momhelper`（以及内部 legacy 存储键）迁移为新标识；这会使用户数据不随旧安装保留，需要设计迁移或接受重新配置。
 - [ ] 移除或收紧调试探针、准备 release 构建与独立签名、补齐发布前安全审计与自动化测试。
 - [ ] 验证真实拨出、更多机型/系统，以及完成滴滴叫车的受控实现。
