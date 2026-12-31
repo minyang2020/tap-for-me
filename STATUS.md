@@ -14,7 +14,7 @@
 - 调试广播 action：`com.tapforme.assistant.DEBUG_PROBE`；显式组件：`com.momhelper/com.tapforme.assistant.DebugProbeReceiver`（接收器类在新包下，应用 ID 暂未换）。
 - 界面、通知、语音文案统一为「帮我点手机」，对使用者的称呼由“妈妈/儿子”改为“长辈/家人”；用户可见的失败提示为“没办成，请找家人帮帮忙。”。
 - 开源卫生：`.gitignore` 忽略整个 `artifacts/`、`*.apk`、`*.aab`、`.idea/`、`*.iml`，以及 `local.properties`、`.secrets/`、`*.keystore`；调试签名改为可选环境变量 `TAPFORME_DEBUG_KEYSTORE`，不再硬编码本机路径；`tools/adb_pull_app.js` 从 `ADB` / `ANDROID_HOME` / `PATH` 找 adb，包名可用 `TAPFORME_APPLICATION_ID` 覆盖。已补充 [README.md](README.md) 和 Gradle wrapper（`android/gradlew`、`gradlew.bat`、`gradle/wrapper/`）。
-- 已公开在 GitHub：<https://github.com/minyang2020/tap-for-me>（`main` 分支）。**许可证尚未选定**，仓库暂不构成开源授权；由项目所有者决定后加入 `LICENSE`。
+- 已公开在 GitHub：<https://github.com/minyang2020/tap-for-me>（`main` 分支），采用 [MIT License](LICENSE)（© 2026 minyang2020）。
 
 ## 已实现
 
