@@ -1,0 +1,19 @@
+# secrets and local machine paths — never commit
+secrets/
+.secrets/
+.toolchain/
+.gradle-home/
+android/local.properties
+android/.gradle/
+android/build/
+android/app/build/
+# Real-device captures, traces and build logs contain private screen content / local paths.
+artifacts/
+*.keystore
+*.jks
+*.log
+*.apk
+*.aab
+.idea/
+*.iml
+.DS_Store

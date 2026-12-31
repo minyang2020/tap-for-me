@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- Debug builds only: lets adb trigger a snapshot / model call for testing. Never in release. -->
+        <receiver
+            android:name=".DebugProbeReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.tapforme.assistant.DEBUG_PROBE" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>
