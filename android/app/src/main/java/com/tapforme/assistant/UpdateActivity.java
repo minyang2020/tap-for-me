@@ -65,8 +65,8 @@ public class UpdateActivity extends Activity {
         brand.setBackground(Ui.roundStroke(0xFFFFFFFF, Ui.dp(this, 22), Ui.dp(this, 1), 0xFFE2E8F0));
         brand.setPadding(Ui.dp(this, 14), Ui.dp(this, 14), Ui.dp(this, 14), Ui.dp(this, 14));
         ImageView logo = new ImageView(this);
-        Bitmap lb = DotIcon.logo(this);
-        if (lb != null) logo.setImageBitmap(DotIcon.circle(lb, 160));
+        Bitmap lb = DotIcon.logoCircle(this, 160);
+        if (lb != null) logo.setImageBitmap(lb);
         brand.addView(logo, new LinearLayout.LayoutParams(Ui.dp(this, 54), Ui.dp(this, 54)));
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);

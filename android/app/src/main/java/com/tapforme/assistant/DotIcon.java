@@ -48,25 +48,39 @@ public final class DotIcon {
         return loadCustom(c) != null;
     }
 
-    /** Circular avatar of a custom bitmap with a white ring, for the dot and the previews. */
+    /**
+     * Clean circular crop with NO white background and NO white ring: the picture fills the
+     * circle edge to edge, so nothing pale shows behind the icon.
+     */
     public static Bitmap circle(Bitmap src, int sizePx) {
+        return circle(src, sizePx, 1f);
+    }
+
+    /**
+     * The brand logo as a round disc without any white border. The source is a rounded square
+     * whose corners are transparent, so it is scaled up slightly to let the orange fill the
+     * whole circle (no white corners, no halo).
+     */
+    public static Bitmap logoCircle(Context c, int sizePx) {
+        return circle(logo(c), sizePx, 1.14f);
+    }
+
+    private static Bitmap circle(Bitmap src, int sizePx, float overscale) {
+        if (src == null || sizePx <= 0) return null;
         Bitmap out = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888);
         Canvas cv = new Canvas(out);
         Paint p = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
         float r = sizePx / 2f;
-        p.setColor(Color.WHITE);
-        cv.drawCircle(r, r, r, p);
-        float ring = Math.max(2f, sizePx * 0.045f);
-        float ir = r - ring;
         // center-crop source to square
         int sw = src.getWidth(), sh = src.getHeight();
         int side = Math.min(sw, sh);
         android.graphics.Rect srcRect = new android.graphics.Rect((sw - side) / 2, (sh - side) / 2, (sw + side) / 2, (sh + side) / 2);
         Path clip = new Path();
-        clip.addCircle(r, r, ir, Path.Direction.CW);
+        clip.addCircle(r, r, r, Path.Direction.CW);
         cv.save();
         cv.clipPath(clip);
-        cv.drawBitmap(src, srcRect, new RectF(r - ir, r - ir, r + ir, r + ir), p);
+        float d = r * overscale;
+        cv.drawBitmap(src, srcRect, new RectF(r - d, r - d, r + d, r + d), p);
         cv.restore();
         return out;
     }

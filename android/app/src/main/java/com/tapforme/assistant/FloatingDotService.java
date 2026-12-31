@@ -21,6 +21,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
@@ -58,6 +59,14 @@ public class FloatingDotService extends Service {
     private static final int VOICE_IDLE = 0;
     private static final int VOICE_LISTENING = 1;
     private static final int VOICE_PARSING = 2;
+    private static final int VOICE_RECOGNIZING = 3;
+
+    /** Longest single hold-to-talk utterance; the mic stops itself after this. */
+    private static final long VOICE_HOLD_LIMIT_MS = 60000L;
+    /** How long we wait for the recognizer's final text after the finger is lifted. */
+    private static final long VOICE_RESULT_TIMEOUT_MS = 9000L;
+    /** Releases shorter than this (and with no heard text) count as an accidental tap. */
+    private static final long VOICE_MIN_HOLD_MS = 400L;
 
     private WindowManager wm;
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -79,13 +88,40 @@ public class FloatingDotService extends Service {
     private SpeechRecognizer recognizer;
     private boolean voiceHeardSomething = false;
     private boolean voiceResultDelivered = false;
-    private final Runnable voiceTimeout = new Runnable() {
+    /** Non-null when the engine finished by itself while the finger was still down. */
+    private String pendingTranscript = null;
+    /** Best live transcript (partial results) or the final text shown while parsing. */
+    private String voicePartial = "";
+    private long voiceHoldStart = 0L;
+    // Views inside the main panel that show the push-to-talk state; null when the panel is closed.
+    private TextView voiceStatusView;
+    private TextView voicePartialView;
+    private Button voiceHoldBtn;
+
+    /** Fires after a very long hold: stop the mic and treat it as if the finger was lifted. */
+    private final Runnable voiceHoldLimit = new Runnable() {
         @Override public void run() {
-            if (voiceState == VOICE_LISTENING) {
-                Log.i(TAG, "voice timeout, stopping recognizer");
-                stopRecognizer();
-                onVoiceFailed("没有听到声音，请再说一次");
-            }
+            if (dead || voiceState != VOICE_LISTENING) return;
+            Log.i(TAG, "voice: hold limit reached, finishing utterance");
+            endVoiceHold(true);
+        }
+    };
+
+    /** After the finger is lifted, the engine must deliver a final result within this window. */
+    private final Runnable voiceResultTimeout = new Runnable() {
+        @Override public void run() {
+            if (dead || voiceState != VOICE_RECOGNIZING) return;
+            Log.i(TAG, "voice: no final result after release, giving up");
+            onVoiceFailed("没听清，您再说一次好吗？");
+        }
+    };
+
+    /** Refreshes the "正在听… 00:03" timer about ten times a second while the finger is down. */
+    private final Runnable voiceTick = new Runnable() {
+        @Override public void run() {
+            if (dead || voiceState != VOICE_LISTENING) return;
+            updateVoiceUi();
+            handler.postDelayed(this, 100);
         }
     };
 
@@ -140,20 +176,12 @@ public class FloatingDotService extends Service {
         }
     }
 
-    /** Start voice listening straight away (used by the home voice button). */
+    /**
+     * Open the choice panel, where the big "按住 说话" button lives. Voice is now push-to-talk,
+     * so it always starts with a real finger-down on that button (never from a background call).
+     */
     public static void listenFromHome(Context ctx) {
-        FloatingDotService s = INSTANCE;
-        if (s != null) {
-            s.handler.post(s::startListening);
-            return;
-        }
-        Intent i = new Intent(ctx, FloatingDotService.class);
-        i.putExtra("start_voice", true);
-        try {
-            ctx.startForegroundService(i);
-        } catch (Exception e) {
-            Log.w(TAG, "listenFromHome failed: " + e.getClass().getSimpleName());
-        }
+        showPanelFromHome(ctx);
     }
 
     /** Cancel whatever is in progress (agent task or voice input). */
@@ -207,8 +235,8 @@ public class FloatingDotService extends Service {
     }
 
     private void loadDotBitmaps(Context c) {
-        // Both the brand logo and the family's own picture are shown as round discs.
-        dotLogo = DotIcon.circle(DotIcon.logo(c), 320);
+        // Both the brand logo and the family's own picture are clean round discs with no white rim.
+        dotLogo = DotIcon.logoCircle(c, 320);
         Bitmap custom = DotIcon.loadCustom(c);
         dotCustomCircle = custom == null ? null : DotIcon.circle(custom, 320);
     }
@@ -240,7 +268,11 @@ public class FloatingDotService extends Service {
                     showPanel();
                 });
             } else if (intent.getBooleanExtra("start_voice", false)) {
-                handler.post(() -> { if (!dead && dotView != null) startListening(); });
+                handler.post(() -> {
+                    if (dead || dotView == null) return;
+                    if (AgentEngine.isRunning() || voiceState != VOICE_IDLE) return;
+                    showPanel();
+                });
             }
         }
         return START_STICKY;
@@ -504,6 +536,9 @@ public class FloatingDotService extends Service {
         contactsView = null;
         confirmView = null;
         voiceView = null;
+        voiceStatusView = null;
+        voicePartialView = null;
+        voiceHoldBtn = null;
         TtsSpeaker.get(this).stop();
     }
 
@@ -542,7 +577,7 @@ public class FloatingDotService extends Service {
         card.addView(panelHeader(this::closePanels), Ui.matchWrap());
         TextView title = Ui.text(this, "今天想做什么？", 23, Ui.INK, true);
         card.addView(title, Ui.margins(this, Ui.matchWrap(), 0, 10, 0, 0));
-        TextView sub = Ui.text(this, "点一下大按钮，或者直接说一句", 13.5f, Ui.MUTED, false);
+        TextView sub = Ui.text(this, "点大按钮选一个，或者按住下面说话", 13.5f, Ui.MUTED, false);
         card.addView(sub, Ui.margins(this, Ui.matchWrap(), 0, 3, 0, 12));
 
         card.addView(actionTile(R.drawable.ic_action_video, "打视频", "看看家人，说说话",
@@ -555,8 +590,36 @@ public class FloatingDotService extends Service {
                 new int[]{0xFFFFFBF4, 0xFFFFEFD9}, 0xFFFFE0BC, new int[]{0xFFFFC266, 0xFFFF8A3D},
                 0xFFB0763A, this::handleTaxi), Ui.margins(this, Ui.matchWrap(), 0, 0, 0, 0));
 
-        Button voice = voiceButton("说一句，我来听", this::startListening);
-        card.addView(voice, Ui.margins(this, Ui.matchWrap(), 0, 12, 0, 0));
+        voiceStatusView = Ui.center(Ui.text(this, "按住不放，说完再松开", 12.5f, Ui.MUTED, false));
+        card.addView(voiceStatusView, Ui.margins(this, Ui.matchWrap(), 0, 14, 0, 6));
+        voicePartialView = Ui.center(Ui.text(this, "", 16f, Ui.INK, true));
+        voicePartialView.setVisibility(View.GONE);
+        card.addView(voicePartialView, Ui.margins(this, Ui.matchWrap(), 0, 0, 0, 6));
+
+        Button voice = voiceButton("按住 说话");
+        voiceHoldBtn = voice;
+        // WeChat-style push-to-talk: press and hold to talk, lift the finger to finish.
+        voice.setOnTouchListener((v, e) -> {
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    v.setPressed(true);
+                    beginVoiceHold();
+                    return true;
+                case MotionEvent.ACTION_UP:
+                    v.setPressed(false);
+                    endVoiceHold(false);
+                    return true;
+                case MotionEvent.ACTION_CANCEL:
+                    v.setPressed(false);
+                    if (voiceState == VOICE_LISTENING || voiceState == VOICE_RECOGNIZING) {
+                        cancelVoice();
+                        TtsSpeaker.get(this).speak("好的，不听了。");
+                    }
+                    return true;
+            }
+            return false;
+        });
+        card.addView(voice, Ui.margins(this, Ui.matchWrap(), 0, 0, 0, 0));
         card.addView(trustFoot("只做你确认的事，不会乱点东西"), Ui.margins(this, Ui.matchWrap(), 0, 10, 0, 0));
 
         WindowManager.LayoutParams lp = cardLp(cardW, ViewGroup.LayoutParams.WRAP_CONTENT, Math.round(screenH * 0.18f));
@@ -567,7 +630,7 @@ public class FloatingDotService extends Service {
             Log.e(TAG, "showPanel failed: " + e);
             return;
         }
-        TtsSpeaker.get(this).speak("今天想做什么？可以打视频、打语音，或者点下面说一句。");
+        TtsSpeaker.get(this).speak("今天想做什么？可以打视频、打语音，或者按住下面的话筒说话，说完再松开。");
     }
 
     // ---- v0.4 floating panel design helpers ------------------------------------------------
@@ -644,8 +707,8 @@ public class FloatingDotService extends Service {
         return box;
     }
 
-    /** Teal gradient "speak to me" button used on the main panel. */
-    private Button voiceButton(String label, Runnable action) {
+    /** Teal gradient push-to-talk button used on the main panel (touch is handled by showPanel). */
+    private Button voiceButton(String label) {
         Button b = new Button(this);
         b.setText(label);
         b.setTextSize(19);
@@ -661,8 +724,7 @@ public class FloatingDotService extends Service {
         b.setMinHeight(Ui.dp(this, 58));
         b.setMinimumHeight(Ui.dp(this, 58));
         Ui.setButtonIcon(b, R.drawable.ic_mic, Color.WHITE, 21);
-        b.setContentDescription("语音输入");
-        b.setOnClickListener(v -> action.run());
+        b.setContentDescription("按住说话");
         return b;
     }
 
@@ -936,9 +998,14 @@ public class FloatingDotService extends Service {
         return b;
     }
 
-    // ---------------------------------------------------------------- voice input (plan A)
+    // ---------------------------------------------------------------- voice input (plan A, push-to-talk)
 
-    private void startListening() {
+    /**
+     * WeChat-style hold-to-talk. The finger going down on the "按住 说话" button starts the
+     * system recognizer; lifting the finger stops it and shows the process (正在识别 → 正在理解)
+     * before the confirmation card appears. Nothing is dialled without the confirmation tap.
+     */
+    private void beginVoiceHold() {
         if (dead) return;
         if (AgentEngine.isRunning()) {
             Toast.makeText(this, "正在办另一件事，请稍等", Toast.LENGTH_SHORT).show();
@@ -957,13 +1024,15 @@ public class FloatingDotService extends Service {
             TtsSpeaker.get(this).speak("这台手机暂时不能语音识别，请点图标。");
             return;
         }
-        closePanels();
         TtsSpeaker.get(this).stop();
         voiceState = VOICE_LISTENING;
         voiceHeardSomething = false;
         voiceResultDelivered = false;
+        pendingTranscript = null;
+        voicePartial = "";
+        voiceHoldStart = SystemClock.uptimeMillis();
         if (dotView != null) dotView.invalidate();
-        showListeningCard();
+        updateVoiceUi();
         try {
             recognizer = SpeechRecognizer.createSpeechRecognizer(this);
             recognizer.setRecognitionListener(new VoiceListener());
@@ -972,64 +1041,113 @@ public class FloatingDotService extends Service {
             ri.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN");
             ri.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "zh-CN");
             ri.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3);
-            ri.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false);
+            ri.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
             ri.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, getPackageName());
-            ri.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L);
+            // Push-to-talk: ask the engine not to cut the user off while the finger is still down.
+            // Engines that ignore this are still fine: their result waits for the finger to lift.
+            ri.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 30000L);
+            ri.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 30000L);
+            ri.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 500L);
             recognizer.startListening(ri);
-            handler.removeCallbacks(voiceTimeout);
-            handler.postDelayed(voiceTimeout, 12000);
-            Log.i(TAG, "voice: listening started, recognizer="
+            handler.removeCallbacks(voiceHoldLimit);
+            handler.removeCallbacks(voiceTick);
+            handler.postDelayed(voiceHoldLimit, VOICE_HOLD_LIMIT_MS);
+            handler.post(voiceTick);
+            Log.i(TAG, "voice: hold started, recognizer="
                     + (recognizer == null ? "null" : recognizer.getClass().getSimpleName()));
         } catch (Exception e) {
-            Log.e(TAG, "voice: startListening failed " + e);
+            Log.e(TAG, "voice: beginVoiceHold failed " + e);
             stopRecognizer();
             onVoiceFailed("语音识别没能启动，请再试一次");
         }
     }
 
-    private void showListeningCard() {
-        removeViewQuietly(voiceView);
-        int cardW = Ui.dp(this, 330);
-        LinearLayout card = makeCard();
-        FrameLayout ring = new FrameLayout(this);
-        ring.setBackground(Ui.ovalGradient(new int[]{0xFFE3F8F2, 0xFFD2F2E9}));
-        FrameLayout badge = new FrameLayout(this);
-        badge.setBackground(Ui.ovalGradient(new int[]{0xFF3DD9B0, 0xFF0D9488}));
-        badge.setElevation(Ui.dp(this, 4));
-        ImageView ic = new ImageView(this);
-        ic.setImageResource(R.drawable.ic_mic);
-        ic.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        badge.addView(ic, new FrameLayout.LayoutParams(Ui.dp(this, 34), Ui.dp(this, 34), Gravity.CENTER));
-        ring.addView(badge, new FrameLayout.LayoutParams(Ui.dp(this, 68), Ui.dp(this, 68), Gravity.CENTER));
-        LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(Ui.dp(this, 92), Ui.dp(this, 92));
-        badgeLp.gravity = Gravity.CENTER_HORIZONTAL;
-        badgeLp.bottomMargin = Ui.dp(this, 6);
-        card.addView(ring, badgeLp);
-
-        TextView title = Ui.center(Ui.text(this, "我在听，您说…", 24, Ui.INK, true));
-        title.setContentDescription("正在听");
-        card.addView(title, Ui.matchWrap());
-        TextView hint = Ui.center(Ui.text(this, "比如：给姐姐打个视频\n或者说：给陈浩打个语音", 15, Ui.MUTED, false));
-        hint.setLineSpacing(Ui.dp(this, 4), 1f);
-        card.addView(hint, Ui.margins(this, Ui.matchWrap(), 0, 8, 0, 14));
-        Button stop = bigButton("不说了", 0xFFEEF2F6, Ui.INK, R.drawable.ic_close);
-        stop.setTextSize(19);
-        stop.setOnClickListener(v -> {
-            cancelVoice();
-            TtsSpeaker.get(this).speak("好的，不听了。");
-        });
-        card.addView(stop, Ui.matchWrap());
-        WindowManager.LayoutParams lp = cardLp(cardW, ViewGroup.LayoutParams.WRAP_CONTENT, Math.round(screenH * 0.24f));
+    /** The finger was lifted (or the 60s hold limit was reached): finish and wait for the text. */
+    private void endVoiceHold(boolean fromLimit) {
+        if (voiceState != VOICE_LISTENING) return;
+        handler.removeCallbacks(voiceHoldLimit);
+        handler.removeCallbacks(voiceTick);
+        long held = SystemClock.uptimeMillis() - voiceHoldStart;
+        // The engine already returned its final text while the finger was still down.
+        if (pendingTranscript != null) {
+            String text = pendingTranscript;
+            pendingTranscript = null;
+            if (text.trim().isEmpty()) {
+                onVoiceFailed("没听清，您再说一次好吗？");
+            } else {
+                startParsing(text);
+            }
+            return;
+        }
+        if (!fromLimit && held < VOICE_MIN_HOLD_MS && voicePartial.trim().isEmpty()) {
+            Log.i(TAG, "voice: released too early, held=" + held + "ms");
+            stopRecognizer();
+            onVoiceFailed("说话时间太短，请按住按钮，说完再松开。");
+            return;
+        }
+        voiceState = VOICE_RECOGNIZING;
+        if (dotView != null) dotView.invalidate();
+        updateVoiceUi();
+        if (recognizer == null) {
+            onVoiceFailed("没听清，您再说一次好吗？");
+            return;
+        }
         try {
-            wm.addView(card, lp);
-            voiceView = card;
+            recognizer.stopListening();
         } catch (Exception e) {
-            Log.e(TAG, "showListeningCard failed: " + e);
+            Log.w(TAG, "voice: stopListening failed " + e);
+        }
+        handler.removeCallbacks(voiceResultTimeout);
+        handler.postDelayed(voiceResultTimeout, VOICE_RESULT_TIMEOUT_MS);
+        Log.i(TAG, "voice: released after " + held + "ms, waiting for final text");
+    }
+
+    /** Reflects the push-to-talk state inside the main panel (timer, live words, process stage). */
+    private void updateVoiceUi() {
+        if (voiceStatusView == null || voicePartialView == null || voiceHoldBtn == null) return;
+        if (voiceState == VOICE_LISTENING) {
+            long ms = Math.max(0L, SystemClock.uptimeMillis() - voiceHoldStart);
+            int sec = (int) (ms / 1000L);
+            boolean engineDone = pendingTranscript != null;
+            voiceStatusView.setText(engineDone ? "听完了，松开即可"
+                    : String.format(Locale.CHINA, "正在听…  %02d:%02d", sec / 60, sec % 60));
+            voiceStatusView.setTextColor(0xFF0B7F71);
+            voiceStatusView.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+            voiceHoldBtn.setText("松开 结束");
+            voiceHoldBtn.setAlpha(1f);
+        } else if (voiceState == VOICE_RECOGNIZING) {
+            voiceStatusView.setText("正在识别您说的话…");
+            voiceStatusView.setTextColor(0xFF0B7F71);
+            voiceStatusView.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+            voiceHoldBtn.setText("正在识别…");
+            voiceHoldBtn.setAlpha(0.78f);
+        } else if (voiceState == VOICE_PARSING) {
+            voiceStatusView.setText("正在理解您说的话…");
+            voiceStatusView.setTextColor(0xFF0B7F71);
+            voiceStatusView.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+            voiceHoldBtn.setText("正在理解…");
+            voiceHoldBtn.setAlpha(0.78f);
+        } else {
+            voiceStatusView.setText("按住不放，说完再松开");
+            voiceStatusView.setTextColor(Ui.MUTED);
+            voiceStatusView.setTypeface(Typeface.DEFAULT, Typeface.NORMAL);
+            voiceHoldBtn.setText("按住 说话");
+            voiceHoldBtn.setAlpha(1f);
+            voicePartialView.setVisibility(View.GONE);
+            return;
+        }
+        String p = voicePartial == null ? "" : voicePartial.trim();
+        if (voiceState == VOICE_PARSING && !p.isEmpty()) p = "听到了：" + p;
+        if (p.isEmpty()) {
+            voicePartialView.setVisibility(View.GONE);
+        } else {
+            voicePartialView.setText(p);
+            voicePartialView.setVisibility(View.VISIBLE);
         }
     }
 
     private void showVoiceMessageCard(String message, boolean retry) {
-        removeViewQuietly(voiceView);
+        closePanels();
         voiceView = null;
         int cardW = Ui.dp(this, 330);
         LinearLayout card = makeCard();
@@ -1065,7 +1183,7 @@ public class FloatingDotService extends Service {
         card.addView(row, Ui.matchWrap());
         again.setOnClickListener(v -> {
             closePanels();
-            startListening();
+            showPanel();
         });
         cancel.setOnClickListener(v -> {
             closePanels();
@@ -1083,23 +1201,41 @@ public class FloatingDotService extends Service {
 
     private class VoiceListener implements RecognitionListener {
         @Override public void onReadyForSpeech(Bundle params) { Log.i(TAG, "voice: ready"); }
-        @Override public void onBeginningOfSpeech() { voiceHeardSomething = true; }
+        @Override public void onBeginningOfSpeech() { voiceHeardSomething = true; Log.i(TAG, "voice: speech began"); }
         @Override public void onRmsChanged(float rmsdB) {}
         @Override public void onBufferReceived(byte[] buffer) {}
         @Override public void onEndOfSpeech() { Log.i(TAG, "voice: end of speech"); }
-        @Override public void onPartialResults(Bundle partialResults) {}
+
+        @Override
+        public void onPartialResults(Bundle partialResults) {
+            if (voiceState != VOICE_LISTENING) return;
+            String text = firstResult(partialResults);
+            if (text.isEmpty()) return;
+            voicePartial = text;
+            updateVoiceUi();
+        }
 
         @Override
         public void onResults(Bundle results) {
-            if (voiceState != VOICE_LISTENING) return;
-            handler.removeCallbacks(voiceTimeout);
-            ArrayList<String> list = results == null ? null
-                    : results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
-            String text = list == null || list.isEmpty() ? "" : (list.get(0) == null ? "" : list.get(0).trim());
-            Log.i(TAG, "voice: results n=" + (list == null ? 0 : list.size()) + " text=" + text);
+            boolean stillHolding = voiceState == VOICE_LISTENING;
+            if (!stillHolding && voiceState != VOICE_RECOGNIZING) return;
+            handler.removeCallbacks(voiceHoldLimit);
+            handler.removeCallbacks(voiceResultTimeout);
+            handler.removeCallbacks(voiceTick);
+            String text = firstResult(results);
+            Log.i(TAG, "voice: final results text=" + text + " stillHolding=" + stillHolding);
             destroyRecognizerOnly();
             if (text.isEmpty()) {
+                pendingTranscript = null;
                 onVoiceFailed("没听清，您再说一次好吗？");
+                return;
+            }
+            voicePartial = text;
+            if (stillHolding) {
+                // The engine stopped on its own (e.g. the speaker paused). Keep the words and
+                // wait for the finger to lift, so the user stays in control of the ending.
+                pendingTranscript = text;
+                updateVoiceUi();
                 return;
             }
             startParsing(text);
@@ -1107,10 +1243,13 @@ public class FloatingDotService extends Service {
 
         @Override
         public void onError(int error) {
-            if (voiceState != VOICE_LISTENING) return;
-            handler.removeCallbacks(voiceTimeout);
-            Log.i(TAG, "voice: onError " + error);
+            if (voiceState != VOICE_LISTENING && voiceState != VOICE_RECOGNIZING) return;
+            handler.removeCallbacks(voiceHoldLimit);
+            handler.removeCallbacks(voiceResultTimeout);
+            handler.removeCallbacks(voiceTick);
+            Log.i(TAG, "voice: onError " + error + " state=" + voiceState);
             destroyRecognizerOnly();
+            pendingTranscript = null;
             String msg;
             if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
                 msg = "没听清，您再说一次好吗？";
@@ -1130,6 +1269,14 @@ public class FloatingDotService extends Service {
         @Override public void onEvent(int eventType, Bundle params) {}
     }
 
+    private static String firstResult(Bundle results) {
+        if (results == null) return "";
+        ArrayList<String> list = results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+        if (list == null || list.isEmpty()) return "";
+        String s = list.get(0);
+        return s == null ? "" : s.trim();
+    }
+
     private void destroyRecognizerOnly() {
         try {
             if (recognizer != null) { recognizer.destroy(); }
@@ -1146,18 +1293,27 @@ public class FloatingDotService extends Service {
 
     /** Stop listening or abandon parsing and return the dot to its normal logo look. */
     private void cancelVoice() {
-        handler.removeCallbacks(voiceTimeout);
+        handler.removeCallbacks(voiceHoldLimit);
+        handler.removeCallbacks(voiceResultTimeout);
+        handler.removeCallbacks(voiceTick);
         stopRecognizer();
         voiceState = VOICE_IDLE;
+        pendingTranscript = null;
+        voicePartial = "";
         removeViewQuietly(voiceView);
         voiceView = null;
         if (dotView != null) dotView.invalidate();
+        updateVoiceUi();
     }
 
     private void onVoiceFailed(String message) {
-        handler.removeCallbacks(voiceTimeout);
+        handler.removeCallbacks(voiceHoldLimit);
+        handler.removeCallbacks(voiceResultTimeout);
+        handler.removeCallbacks(voiceTick);
         stopRecognizer();
         voiceState = VOICE_IDLE;
+        pendingTranscript = null;
+        voicePartial = "";
         if (dotView != null) dotView.invalidate();
         Log.i(TAG, "voice: failed -> " + message);
         showVoiceMessageCard(message, true);
@@ -1165,9 +1321,10 @@ public class FloatingDotService extends Service {
 
     private void startParsing(final String transcript) {
         voiceState = VOICE_PARSING;
+        pendingTranscript = null;
+        voicePartial = transcript;
         if (dotView != null) dotView.invalidate();
-        removeViewQuietly(voiceView);
-        voiceView = null;
+        updateVoiceUi();
         final Context app = getApplicationContext();
         final List<Contact> contacts = Prefs.getContacts(this);
         new Thread(() -> {
@@ -1188,6 +1345,8 @@ public class FloatingDotService extends Service {
     private void onVoiceParsed(VoiceCommandParser.Result r) {
         if (dead) return;
         voiceState = VOICE_IDLE;
+        pendingTranscript = null;
+        voicePartial = "";
         if (dotView != null) dotView.invalidate();
         Log.i(TAG, "voice: parsed intent=" + r.intent + " contactId=" + r.contactId
                 + " conf=" + r.confidence + " error=" + r.error);

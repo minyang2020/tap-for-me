@@ -105,9 +105,9 @@ public class DotAppearanceActivity extends Activity {
         FrameLayout.LayoutParams dp = new FrameLayout.LayoutParams(Ui.dp(this, previewDp), Ui.dp(this, previewDp));
         dp.gravity = Gravity.END | Gravity.CENTER_VERTICAL;
         dp.rightMargin = Ui.dp(this, 26);
-        Bitmap bm = custom ? DotIcon.loadCustom(this) : DotIcon.logo(this);
+        Bitmap bm = custom ? DotIcon.circle(DotIcon.loadCustom(this), 256) : DotIcon.logoCircle(this, 256);
         if (bm != null) {
-            dot.setImageBitmap(DotIcon.circle(bm, 256));
+            dot.setImageBitmap(bm);
         } else {
             dot.setImageResource(R.drawable.tapforme_logo);
         }

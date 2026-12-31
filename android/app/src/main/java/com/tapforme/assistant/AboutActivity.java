@@ -60,7 +60,7 @@ public class AboutActivity extends Activity {
         now.addView(Ui.divider(this));
         now.addView(line(R.drawable.ic_action_video, 0xFFE9F3FF, 0xFF2E7CD6, "确认后会自己找到微信里的家人，打视频或打语音；中途打开错了聊天会自己退回来重新找。"));
         now.addView(Ui.divider(this));
-        now.addView(line(R.drawable.ic_mic, 0xFFE4F7F1, 0xFF0F9D8A, "可以说一句「给姐姐打视频」：系统语音识别成文字，大模型结合联系人纠错，仍然要你确认。"));
+        now.addView(line(R.drawable.ic_mic, 0xFFE4F7F1, 0xFF0F9D8A, "按住说话，说完松开：会显示说了多久和听到了什么，系统识别成文字后由大模型结合联系人纠错，仍然要你确认。"));
         now.addView(Ui.divider(this));
         now.addView(line(R.drawable.ic_message, 0xFFE4F7F1, 0xFF0F9D8A, "常用联系人、语音播报、小白点外观和大小；设置只保存在这台手机。"));
         now.addView(Ui.divider(this));
