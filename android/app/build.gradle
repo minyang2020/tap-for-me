@@ -12,8 +12,8 @@ android {
         applicationId 'com.momhelper'
         minSdk 30
         targetSdk 33
-        versionCode 1
-        versionName '0.1.0'
+        versionCode 3
+        versionName '0.2.1'
     }
 
     def debugKeystore = System.getenv('TAPFORME_DEBUG_KEYSTORE')

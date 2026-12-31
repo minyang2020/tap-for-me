@@ -5,6 +5,8 @@
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <!-- Android 11+ package visibility: needed so getLaunchIntentForPackage can see the apps we automate. -->
     <queries>
@@ -12,6 +14,9 @@
         <package android:name="com.sdu.didi.psnger" />
         <intent>
             <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
         </intent>
     </queries>
 
@@ -34,6 +39,54 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <activity
+            android:name=".SettingsActivity"
+            android:exported="false"
+            android:label="家人设置" />
+
+        <activity
+            android:name=".ModelSettingsActivity"
+            android:exported="false"
+            android:label="大模型设置"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
+            android:name=".ContactsActivity"
+            android:exported="false"
+            android:label="常用联系人" />
+
+        <activity
+            android:name=".ContactEditActivity"
+            android:exported="false"
+            android:label="联系人"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
+            android:name=".AboutActivity"
+            android:exported="false"
+            android:label="关于与当前能力" />
+
+        <activity
+            android:name=".DotAppearanceActivity"
+            android:exported="false"
+            android:label="小白点外观" />
+
+        <activity
+            android:name=".CropActivity"
+            android:exported="false"
+            android:label="调整图片" />
+
+        <activity
+            android:name=".UpdateActivity"
+            android:exported="false"
+            android:label="在线更新" />
+
+        <provider
+            android:name=".ApkProvider"
+            android:authorities="${applicationId}.apkprovider"
+            android:exported="false"
+            android:grantUriPermissions="true" />
 
         <service
             android:name=".FloatingDotService"

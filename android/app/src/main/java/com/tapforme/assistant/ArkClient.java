@@ -74,7 +74,7 @@ public final class ArkClient {
                 return r;
             }
             String model = Prefs.getModel(ctx).trim();
-            if (model.isEmpty()) model = Prefs.DEFAULT_MODEL;
+            if (model.isEmpty()) model = ModelProvider.byId(Prefs.getProvider(ctx)).defaultModel;
 
             JSONObject body = new JSONObject();
             body.put("model", model);
@@ -99,7 +99,8 @@ public final class ArkClient {
             body.put("temperature", 0);
             // GLM-5.3 on Ark is a reasoning model by default. Minimal keeps latency sane for
             // one-step UI decisions; the full reasoning text is never shown to the user.
-            body.put("reasoning_effort", "minimal");
+            // Other OpenAI-compatible providers may reject unknown fields, so only Ark gets it.
+            if (endpoint.contains("volces.com")) body.put("reasoning_effort", "minimal");
             if (jsonMode) body.put("response_format", new JSONObject().put("type", "json_object"));
 
             byte[] payload = body.toString().getBytes(StandardCharsets.UTF_8);

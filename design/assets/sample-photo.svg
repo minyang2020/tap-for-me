@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 480" role="img" aria-label="示例风景图片（虚构）">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#5FB9E8"/>
+      <stop offset=".58" stop-color="#BCE8F5"/>
+      <stop offset="1" stop-color="#FBEFD5"/>
+    </linearGradient>
+    <radialGradient id="sun" cx=".4" cy=".35" r=".75">
+      <stop offset="0" stop-color="#FFF8D2"/>
+      <stop offset="1" stop-color="#FFD56A"/>
+    </radialGradient>
+    <linearGradient id="hillA" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#78D0AC"/>
+      <stop offset="1" stop-color="#2F9A7C"/>
+    </linearGradient>
+    <linearGradient id="hillB" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#31A786"/>
+      <stop offset="1" stop-color="#147266"/>
+    </linearGradient>
+    <linearGradient id="path" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#FFF3D8" stop-opacity=".94"/>
+      <stop offset="1" stop-color="#FFE2B0" stop-opacity=".52"/>
+    </linearGradient>
+  </defs>
+  <rect width="480" height="480" fill="url(#sky)"/>
+  <circle cx="365" cy="120" r="62" fill="#FFF2B0" opacity=".32"/>
+  <circle cx="365" cy="120" r="42" fill="url(#sun)"/>
+  <g fill="#fff" opacity=".9">
+    <ellipse cx="112" cy="112" rx="62" ry="18"/>
+    <ellipse cx="153" cy="98" rx="45" ry="23"/>
+    <ellipse cx="73" cy="100" rx="35" ry="18"/>
+  </g>
+  <g fill="#fff" opacity=".58">
+    <ellipse cx="286" cy="188" rx="42" ry="12"/>
+    <ellipse cx="311" cy="180" rx="28" ry="15"/>
+  </g>
+  <path d="M0 324C72 262 134 263 208 300c66-37 140-69 272-37v217H0Z" fill="url(#hillA)"/>
+  <path d="M0 378c93-57 172-41 260-8 74 28 130 11 220-19v129H0Z" fill="url(#hillB)"/>
+  <path d="M226 480c-8-60 9-101 50-131 24-18 36-36 43-68 8 41 3 72-19 96-39 42-32 68-19 103Z" fill="url(#path)"/>
+  <g fill="#E9FBF1" opacity=".68">
+    <circle cx="68" cy="405" r="4"/>
+    <circle cx="94" cy="422" r="3"/>
+    <circle cx="384" cy="404" r="4"/>
+    <circle cx="352" cy="423" r="3"/>
+    <circle cx="406" cy="431" r="2.5"/>
+  </g>
+  <g transform="translate(82 318)">
+    <rect x="-4" y="20" width="8" height="46" rx="4" fill="#6A4B36"/>
+    <circle cx="0" cy="0" r="28" fill="#2E8C72"/>
+    <circle cx="-17" cy="17" r="20" fill="#3BA783"/>
+    <circle cx="19" cy="16" r="19" fill="#267C68"/>
+    <circle cx="-8" cy="-11" r="14" fill="#52BD94" opacity=".63"/>
+  </g>
+  <g transform="translate(410 350)">
+    <rect x="-3" y="14" width="6" height="32" rx="3" fill="#4F3C30"/>
+    <circle cx="0" cy="0" r="23" fill="#2A8C78"/>
+    <circle cx="15" cy="13" r="15" fill="#46B591"/>
+    <circle cx="-11" cy="-8" r="11" fill="#61CC9F" opacity=".55"/>
+  </g>
+</svg>

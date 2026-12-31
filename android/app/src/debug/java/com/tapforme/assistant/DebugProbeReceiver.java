@@ -100,6 +100,10 @@ public class DebugProbeReceiver extends BroadcastReceiver {
                         res.put("model", Prefs.getModel(app));
                         res.put("endpoint", Prefs.getEndpoint(app));
                         res.put("has_key", Prefs.hasApiKey(app));
+                        res.put("provider", Prefs.getProvider(app));
+                        res.put("custom_dot", DotIcon.hasCustom(app));
+                        res.put("dot_size", Prefs.getDotSize(app));
+                        res.put("voice_recognizer", android.speech.SpeechRecognizer.isRecognitionAvailable(app));
                         res.put("contacts", Prefs.getContacts(app).size());
                         res.put("dial_gate_open", Prefs.isDialGateOpen(app));
                         res.put("agent_running", AgentEngine.isRunning());
@@ -144,7 +148,8 @@ public class DebugProbeReceiver extends BroadcastReceiver {
                         res.put("ok", true).put("dial_gate_open", Prefs.isDialGateOpen(app));
                         break;
                     }
-                    case "run_video": {
+                    case "run_video":
+                    case "run_voice": {
                         if (AgentEngine.isRunning()) {
                             res.put("ok", false).put("started", false).put("error", "already_running");
                             break;
@@ -169,13 +174,22 @@ public class DebugProbeReceiver extends BroadcastReceiver {
                         }
                         final Contact t = target;
                         final boolean allowDial = Prefs.isDialGateOpen(app);
+                        final String callMode = ("run_voice".equals(cmd) || "voice".equals(intent.getStringExtra("mode")))
+                                ? PolicyEngine.MODE_VOICE : PolicyEngine.MODE_VIDEO;
                         res.put("ok", true).put("started", true).put("contact", contactJson(t))
-                                .put("allow_dial", allowDial);
+                                .put("allow_dial", allowDial).put("mode", callMode);
                         new Thread(() -> {
-                            AgentEngine.Result ar = AgentEngine.execute(app, t, allowDial, null);
+                            AgentEngine.Result ar = AgentEngine.execute(app, t, allowDial, callMode, null);
                             try { writeText(app, "last_agent_result.json", ar.toJson().toString(2)); }
                             catch (Exception ignored) {}
                         }, "agent-debug").start();
+                        break;
+                    }
+                    case "setdotsize": {
+                        int dp = intent.getIntExtra("dp", Prefs.DEFAULT_DOT_SIZE_DP);
+                        Prefs.setDotSize(app, dp);
+                        FloatingDotService.reloadIcon(app);
+                        res.put("ok", true).put("dot_size", Prefs.getDotSize(app));
                         break;
                     }
                     case "cancel": {
@@ -208,6 +222,68 @@ public class DebugProbeReceiver extends BroadcastReceiver {
                             Prefs.setApiKey(app, key.trim());
                             res.put("ok", true).put("has_key", Prefs.hasApiKey(app));
                         }
+                        break;
+                    }
+                    case "asr_info": {
+                        res.put("ok", true);
+                        res.put("available", android.speech.SpeechRecognizer.isRecognitionAvailable(app));
+                        res.put("default_service", Settings.Secure.getString(app.getContentResolver(), "voice_recognition_service"));
+                        org.json.JSONArray svcs = new org.json.JSONArray();
+                        try {
+                            for (android.content.pm.ResolveInfo ri : app.getPackageManager().queryIntentServices(
+                                    new Intent(android.speech.RecognitionService.SERVICE_INTERFACE), 0)) {
+                                svcs.put(ri.serviceInfo.packageName + "/" + ri.serviceInfo.name);
+                            }
+                        } catch (Exception ignored) {}
+                        res.put("services", svcs);
+                        break;
+                    }
+                    case "voice_parse": {
+                        String said = text == null ? "" : text;
+                        VoiceCommandParser.Result vr = VoiceCommandParser.resolve(app, said, Prefs.getContacts(app));
+                        res.put("ok", vr.ok()).put("transcript", said).put("result", vr.toJson());
+                        break;
+                    }
+                    case "dot_appearance": {
+                        String p = Prefs.getDotImage(app);
+                        res.put("ok", true).put("path", p == null ? "" : p).put("custom", DotIcon.hasCustom(app));
+                        if (p != null && !p.isEmpty()) {
+                            File df = new File(p);
+                            res.put("exists", df.exists()).put("bytes", df.length());
+                            Bitmap bm = DotIcon.loadCustom(app);
+                            res.put("decoded", bm == null ? "" : bm.getWidth() + "x" + bm.getHeight());
+                        }
+                        break;
+                    }
+                    case "check_update": {
+                        UpdateManager.Info ui = UpdateManager.check(app);
+                        res.put("ok", true).put("update", ui.toJson());
+                        break;
+                    }
+                    case "open": {
+                        String page = text == null ? "" : text.trim();
+                        Class<?> cls;
+                        switch (page) {
+                            case "settings": cls = SettingsActivity.class; break;
+                            case "model": cls = ModelSettingsActivity.class; break;
+                            case "contacts": cls = ContactsActivity.class; break;
+                            case "contact_edit": cls = ContactEditActivity.class; break;
+                            case "about": cls = AboutActivity.class; break;
+                            case "appearance": cls = DotAppearanceActivity.class; break;
+                            case "crop": cls = CropActivity.class; break;
+                            case "update": cls = UpdateActivity.class; break;
+                            default: cls = MainActivity.class; break;
+                        }
+                        Intent oi = new Intent(app, cls);
+                        oi.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        app.startActivity(oi);
+                        res.put("ok", true).put("opened", page);
+                        break;
+                    }
+                    case "reset_appearance": {
+                        Prefs.setDotImage(app, "");
+                        FloatingDotService.reloadIcon(app);
+                        res.put("ok", true).put("custom", DotIcon.hasCustom(app));
                         break;
                     }
                     default:

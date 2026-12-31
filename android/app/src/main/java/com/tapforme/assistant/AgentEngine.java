@@ -63,6 +63,7 @@ public final class AgentEngine {
         public int modelCalls = 0;
         public String contactNickname = "";
         public String contactWechat = "";
+        public String mode = PolicyEngine.MODE_VIDEO;
         public String phase = "";
         public String startedAt = "";
         public String finishedAt = "";
@@ -81,6 +82,7 @@ public final class AgentEngine {
                 o.put("model_calls", modelCalls);
                 o.put("contact_nickname", contactNickname);
                 o.put("contact_wechat", contactWechat);
+                o.put("mode", mode);
                 o.put("phase", phase);
                 o.put("started_at", startedAt);
                 o.put("finished_at", finishedAt);
@@ -104,7 +106,17 @@ public final class AgentEngine {
     }
 
     public static Result execute(Context ctx, Contact contact, boolean allowDial, Listener listener) {
+        return execute(ctx, contact, allowDial, PolicyEngine.MODE_VIDEO, listener);
+    }
+
+    /**
+     * @param mode PolicyEngine.MODE_VIDEO (打微信视频) or PolicyEngine.MODE_VOICE (打微信语音通话).
+     *             The caller only passes it after the user confirmed that exact mode in the card.
+     */
+    public static Result execute(Context ctx, Contact contact, boolean allowDial, String mode, Listener listener) {
+        if (!PolicyEngine.MODE_VOICE.equals(mode)) mode = PolicyEngine.MODE_VIDEO;
         Result r = new Result();
+        r.mode = mode;
         final Context app = ctx.getApplicationContext();
         if (!RUNNING.compareAndSet(false, true)) {
             r.status = STATUS_BUSY;
@@ -129,12 +141,13 @@ public final class AgentEngine {
             root.put("started_at", r.startedAt);
             root.put("contact_nickname", r.contactNickname);
             root.put("contact_wechat", r.contactWechat);
+            root.put("mode", mode);
             root.put("allow_dial_requested", allowDial);
             root.put("trace", trace);
             cleanOldFiles(app);
         } catch (Exception ignored) {}
         try {
-            runInternal(app, contact, allowDial, r, root, trace);
+            runInternal(app, contact, allowDial, mode, r, root, trace);
         } catch (Throwable t) {
             Log.e(TAG, "Agent loop failed: " + t, t);
             r.ok = false;
@@ -165,7 +178,7 @@ public final class AgentEngine {
 
     // -------------------------------------------------------------------------------------
 
-    private static void runInternal(Context app, Contact contact, boolean allowDial, Result r,
+    private static void runInternal(Context app, Contact contact, boolean allowDial, String mode, Result r,
                                     JSONObject root, JSONArray trace) throws Exception {
         if (contact == null || contact.wechatName == null || contact.wechatName.trim().isEmpty()) {
             fail(r, STATUS_FAILED, "还没设置这个联系人的微信显示名，先停下来了。",
@@ -185,12 +198,14 @@ public final class AgentEngine {
 
         PolicyEngine.State st = new PolicyEngine.State();
         st.contact = contact;
+        st.mode = mode;
         st.phase = PolicyEngine.PHASE_FIND;
         // Double gate: caller must pass true AND the on-device safety switch must be open.
         st.allowDial = allowDial && Prefs.isDialGateOpen(app);
         r.phase = st.phase;
 
         int loops = 0, actions = 0, modelCalls = 0, retries = 0, waitStreak = 0, apiFailStreak = 0;
+        int nonWechatStreak = 0;
         String feedback = "";
         long deadline = System.currentTimeMillis() + MAX_RUN_MS;
 
@@ -242,7 +257,7 @@ public final class AgentEngine {
             ev.put("nodes", nodeCount);
             ev.put("image", imageName);
             ev.put("engine_state", "pasteSeeded=" + st.pasteSeeded + " pasted=" + st.pasted
-                    + " allowDial=" + st.allowDial);
+                    + " allowDial=" + st.allowDial + " mode=" + st.mode);
             if (!feedback.isEmpty()) ev.put("feedback_in", feedback);
             trace.put(ev);
 
@@ -253,17 +268,36 @@ public final class AgentEngine {
 
             // Never let the model click inside a system permission dialog or another app.
             if (!PolicyEngine.WECHAT_PKG.equals(pkg)) {
-                ev.put("terminal", "not_wechat");
                 boolean maybePermission = pkg.toLowerCase(Locale.ROOT).contains("permission");
-                String msg = maybePermission
-                        ? "手机弹出了权限询问，先停下来了，需要家人点一下允许。"
-                        : "微信不在最前面了，先停下来了。";
+                if (maybePermission) {
+                    ev.put("terminal", "permission_dialog_foreground");
+                    ev.put("terminal_reason", "foreground package=" + pkg);
+                    fail(r, STATUS_FAILED, "手机弹出了权限询问，先停下来了，需要家人点一下允许。",
+                            "foreground package=" + pkg, true);
+                    return;
+                }
+                // The user may have left WeChat somewhere else (or pressed back to the launcher).
+                // Bring WeChat back to the front and keep going instead of giving up.
+                nonWechatStreak++;
+                if (nonWechatStreak <= 3) {
+                    ev.put("recover", "bring_wechat_to_front");
+                    ev.put("foreground", pkg);
+                    ActionExecutor.Outcome back = ActionExecutor.openApp(app, PolicyEngine.WECHAT_PKG);
+                    if (back.ok) {
+                        sleepInterruptible(1200);
+                        feedback = "刚才最前面不是微信（" + pkg + "），已经重新切回微信。请根据最新截图继续，不要放弃。";
+                        continue;
+                    }
+                }
+                ev.put("terminal", "not_wechat");
                 ev.put("terminal_reason", "foreground package=" + pkg);
-                fail(r, STATUS_FAILED, msg, "foreground package=" + pkg, true);
+                fail(r, STATUS_FAILED, "微信不在最前面了，先停下来了。", "foreground package=" + pkg, true);
                 return;
             }
+            nonWechatStreak = 0;
 
-            String task = "给「" + safe(contact.nickname) + "」打微信视频。目标微信显示名必须完全等于「"
+            boolean voiceMode = PolicyEngine.MODE_VOICE.equals(st.mode);
+            String task = "给「" + safe(contact.nickname) + "」打" + (voiceMode ? "微信语音通话" : "微信视频") + "。目标微信显示名必须完全等于「"
                     + contact.wechatName + "」。只进入配置的那一个联系人；不确定就停。";
             String userTask = task + "\n【引擎状态】" + (st.pasteSeeded
                     ? "已通过剪贴板+长按请求输入显示名，正在等点『粘贴』。"
@@ -329,24 +363,50 @@ public final class AgentEngine {
                         persist(app, root, trace, r, st.phase);
                         continue;
                     }
-                    ev.put("terminal", "chat_title_mismatch");
-                    fail(r, STATUS_FAILED, "好像进错了聊天，先停下来了，没有发送任何内容。",
-                            "chat title mismatch: saw「" + d.chatTitle + "」 expected「" + contact.wechatName + "」", true);
-                    return;
+                    // Opened the wrong chat (WeChat often reopens the last chat). Press back and
+                    // let the loop find the right contact instead of aborting.
+                    ActionExecutor.Outcome bo = ActionExecutor.back();
+                    actions++;
+                    r.actions = actions;
+                    ev.put("recover", "back_from_wrong_chat");
+                    ev.put("wrong_chat_title", d.chatTitle);
+                    ev.put("back_ok", bo.ok);
+                    st.pasteSeeded = false;
+                    st.pasted = false;
+                    retries = 0;
+                    waitStreak = 0;
+                    feedback = "刚才打开的是「" + d.chatTitle + "」的聊天，不是目标「" + contact.wechatName
+                            + "」，已经自动返回。没有发送任何内容。请继续从当前页面找目标联系人。";
+                    persist(app, root, trace, r, st.phase);
+                    sleepInterruptible(750);
+                    continue;
                 }
                 if (PolicyEngine.PHASE_OPEN_MORE.equals(st.phase) && "chat".equals(obs)
                         && !PolicyEngine.titleMatches(contact, d.chatTitle)) {
-                    ev.put("terminal", "chat_title_mismatch");
-                    fail(r, STATUS_FAILED, "好像进错了聊天，先停下来了，没有发送任何内容。",
-                            "chat title mismatch: saw「" + d.chatTitle + "」 expected「" + contact.wechatName + "」", true);
-                    return;
+                    ActionExecutor.Outcome bo = ActionExecutor.back();
+                    actions++;
+                    r.actions = actions;
+                    ev.put("recover", "back_from_wrong_chat");
+                    ev.put("wrong_chat_title", d.chatTitle);
+                    ev.put("back_ok", bo.ok);
+                    st.phase = PolicyEngine.PHASE_FIND;
+                    r.phase = st.phase;
+                    st.pasteSeeded = false;
+                    st.pasted = false;
+                    retries = 0;
+                    waitStreak = 0;
+                    feedback = "刚才的聊天标题是「" + d.chatTitle + "」，不是目标「" + contact.wechatName
+                            + "」，已经自动返回并回到找联系人阶段。请继续找目标联系人。";
+                    persist(app, root, trace, r, st.phase);
+                    sleepInterruptible(750);
+                    continue;
                 }
                 if (PolicyEngine.PHASE_VERIFY_CALL.equals(st.phase)) {
                     if ("call_page".equals(obs)) {
                         ev.put("terminal", "call_page_verified");
                         r.ok = true;
                         r.status = STATUS_SUCCESS;
-                        r.message = "视频已经拨给" + displayName(contact) + "了。";
+                        r.message = (voiceMode ? "语音通话已经拨给" : "视频已经拨给") + displayName(contact) + "了。";
                         r.error = "";
                         r.needsHuman = false;
                         r.phase = st.phase;
@@ -359,6 +419,26 @@ public final class AgentEngine {
                                 "observed permission_dialog", true);
                         return;
                     }
+                }
+                if (PolicyEngine.PHASE_CALL_SHEET.equals(st.phase) && "call_page".equals(obs)) {
+                    // 选择面板弹出时，“+”面板的图标仍在背后可见。视频模式下模型可能把整屏
+                    // 归类为 more_panel 并直接点了“视频通话”——那一下其实已经拨出，属于期望结果。
+                    // 语音模式下出现视频呼叫页则说明拨错了类型，立刻停止，不能报成功。
+                    if (!voiceMode) {
+                        ev.put("terminal", "call_page_verified_after_video_tap");
+                        r.ok = true;
+                        r.status = STATUS_SUCCESS;
+                        r.message = "视频已经拨给" + displayName(contact) + "了。";
+                        r.error = "";
+                        r.needsHuman = false;
+                        r.phase = st.phase;
+                        persist(app, root, trace, r, st.phase);
+                        return;
+                    }
+                    ev.put("terminal", "unexpected_call_page_in_voice_mode");
+                    fail(r, STATUS_FAILED, "没办成，请找家人帮帮忙。",
+                            "observed call_page while waiting for the voice option (voice mode)", true);
+                    return;
                 }
             }
 
@@ -375,7 +455,7 @@ public final class AgentEngine {
                     ev.put("terminal", "dry_run_ready");
                     r.ok = false;
                     r.status = STATUS_DRY_RUN_READY;
-                    r.message = "演练已经到视频通话按钮，这次没有真的拨出。";
+                    r.message = "演练已经到通话入口，这次没有真的拨出。";
                     r.error = "";
                     r.needsHuman = false;
                     r.phase = st.phase;
@@ -479,6 +559,10 @@ public final class AgentEngine {
                 } else if ("tap".equals(action) && PolicyEngine.isPaste(d.targetText)) {
                     st.pasteSeeded = false;
                     st.pasted = true;
+                } else if ("tap".equals(action) && PolicyEngine.isClearSearch(d.targetText)) {
+                    // 搜索框里残留了旧文字（例如上一次搜索的名字）：清空后重新输入，避免叠加。
+                    st.pasteSeeded = false;
+                    st.pasted = false;
                 } else if ("back".equals(action)) {
                     st.pasteSeeded = false;
                     st.pasted = false;
@@ -486,11 +570,37 @@ public final class AgentEngine {
             }
             if (PolicyEngine.PHASE_OPEN_MORE.equals(st.phase)
                     && "tap".equals(action) && PolicyEngine.isVideo(d.targetText)) {
+                // The "+" panel's 视频通话 icon only opens a bottom sheet (视频通话 / 语音通话 / 取消).
+                // The actual call is placed in the next phase after re-observing that sheet.
+                st.phase = PolicyEngine.PHASE_CALL_SHEET;
+                r.phase = st.phase;
+                ev.put("transition", "OPEN_MORE -> CALL_SHEET");
+                persist(app, root, trace, r, st.phase);
+                sleepInterruptible(1100);
+            } else if (PolicyEngine.PHASE_CALL_SHEET.equals(st.phase) && "tap".equals(action)
+                    && ((voiceMode && PolicyEngine.isVoice(d.targetText))
+                        || (!voiceMode && PolicyEngine.isVideo(d.targetText)))) {
+                st.phase = PolicyEngine.PHASE_VERIFY_CALL;
+                r.phase = st.phase;
+                ev.put("transition", "CALL_SHEET -> VERIFY_CALL");
+                ev.put("call_mode", st.mode);
+                persist(app, root, trace, r, st.phase);
+                sleepInterruptible(1800);
+            } else if (PolicyEngine.PHASE_OPEN_MORE.equals(st.phase) && "tap".equals(action)
+                    && voiceMode && PolicyEngine.isVoice(d.targetText)) {
+                // 通话方式选择面板已经弹在“+”面板上面（上一步没点中，或面板本来就开着），
+                // 模型直接点了“语音通话”：这就是拨出动作。
                 st.phase = PolicyEngine.PHASE_VERIFY_CALL;
                 r.phase = st.phase;
                 ev.put("transition", "OPEN_MORE -> VERIFY_CALL");
+                ev.put("call_mode", st.mode);
                 persist(app, root, trace, r, st.phase);
-                sleepInterruptible(1500);
+                sleepInterruptible(1800);
+            } else if (PolicyEngine.PHASE_VERIFY_CALL.equals(st.phase) && "tap".equals(action)
+                    && ((voiceMode && PolicyEngine.isVoice(d.targetText))
+                        || (!voiceMode && PolicyEngine.isVideo(d.targetText)))) {
+                ev.put("retry_tap", "call_sheet_still_visible");
+                sleepInterruptible(1800);
             } else if ("wait".equals(action)) {
                 sleepInterruptible(PolicyEngine.PHASE_VERIFY_CALL.equals(st.phase) ? 1300 : 1100);
             } else if ("type".equals(action)) {

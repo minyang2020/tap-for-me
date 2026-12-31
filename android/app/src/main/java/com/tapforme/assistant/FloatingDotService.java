@@ -1,5 +1,6 @@
 package com.tapforme.assistant;
 
+import android.Manifest;
 import android.animation.ValueAnimator;
 import android.app.Notification;
 import android.app.NotificationChannel;
@@ -8,18 +9,22 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.PixelFormat;
-import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
-import android.os.Build;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.provider.Settings;
+import android.speech.RecognitionListener;
+import android.speech.RecognizerIntent;
+import android.speech.SpeechRecognizer;
 import android.util.DisplayMetrics;
 import android.util.Log;
 import android.view.Gravity;
@@ -35,18 +40,24 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
 /**
- * The always-present little white dot. It owns all floating UI (dot, choice panel, contact list,
- * confirm card), speaking prompts and dragging/snapping to the screen edge.
+ * The always-present little floating dot. It owns all floating UI (dot, choice panel, contact list,
+ * confirm card, voice listening / "didn't catch that" cards), speaking prompts, dragging/snapping
+ * to the screen edge and the optional voice input (system SpeechRecognizer -> LLM correction).
  */
 public class FloatingDotService extends Service {
     private static final String TAG = "TapForMe";
     private static final String CHANNEL_ID = "mom_helper_fg";
     private static final int NOTIF_ID = 1001;
     private static volatile FloatingDotService INSTANCE;
+
+    private static final int VOICE_IDLE = 0;
+    private static final int VOICE_LISTENING = 1;
+    private static final int VOICE_PARSING = 2;
 
     private WindowManager wm;
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -55,14 +66,37 @@ public class FloatingDotService extends Service {
     private View panelView;
     private View contactsView;
     private View confirmView;
+    private View voiceView;
     private boolean hiddenForCapture = false;
     private ValueAnimator snapAnim;
     private int dotSize, screenW, screenH;
     private boolean dead = false;
     private volatile boolean failedState = false;
+    private Bitmap dotLogo;
+    private Bitmap dotCustomCircle;
+
+    private int voiceState = VOICE_IDLE;
+    private SpeechRecognizer recognizer;
+    private boolean voiceHeardSomething = false;
+    private boolean voiceResultDelivered = false;
+    private final Runnable voiceTimeout = new Runnable() {
+        @Override public void run() {
+            if (voiceState == VOICE_LISTENING) {
+                Log.i(TAG, "voice timeout, stopping recognizer");
+                stopRecognizer();
+                onVoiceFailed("没有听到声音，请再说一次");
+            }
+        }
+    };
 
     public static boolean isRunning() {
         return INSTANCE != null;
+    }
+
+    /** True while the dot is red: an agent task, speech listening or parsing is in progress. */
+    public static boolean isBusy() {
+        FloatingDotService s = INSTANCE;
+        return AgentEngine.isRunning() || (s != null && s.voiceState != VOICE_IDLE);
     }
 
     public static void hideForCapture() {
@@ -82,6 +116,68 @@ public class FloatingDotService extends Service {
         s.handler.post(() -> { if (s.dotView != null) s.dotView.invalidate(); });
     }
 
+    /** Called after the dot appearance or size changed: reload the picture, resize and redraw. */
+    public static void reloadIcon(Context c) {
+        FloatingDotService s = INSTANCE;
+        if (s == null) return;
+        Context app = c.getApplicationContext();
+        s.handler.post(() -> {
+            if (s.dead) return;
+            s.loadDotBitmaps(app);
+            s.applyDotSize(app);
+            if (s.dotView != null) s.dotView.invalidate();
+        });
+    }
+
+    /** Start the dot service and open the big choice panel (used by the home "帮我做" button). */
+    public static void showPanelFromHome(Context ctx) {
+        Intent i = new Intent(ctx, FloatingDotService.class);
+        i.putExtra("show_panel", true);
+        try {
+            ctx.startForegroundService(i);
+        } catch (Exception e) {
+            Log.w(TAG, "showPanelFromHome failed: " + e.getClass().getSimpleName());
+        }
+    }
+
+    /** Start voice listening straight away (used by the home voice button). */
+    public static void listenFromHome(Context ctx) {
+        FloatingDotService s = INSTANCE;
+        if (s != null) {
+            s.handler.post(s::startListening);
+            return;
+        }
+        Intent i = new Intent(ctx, FloatingDotService.class);
+        i.putExtra("start_voice", true);
+        try {
+            ctx.startForegroundService(i);
+        } catch (Exception e) {
+            Log.w(TAG, "listenFromHome failed: " + e.getClass().getSimpleName());
+        }
+    }
+
+    /** Cancel whatever is in progress (agent task or voice input). */
+    public static void cancelBusy(Context ctx) {
+        FloatingDotService s = INSTANCE;
+        if (s != null) {
+            s.handler.post(s::cancelEverything);
+            return;
+        }
+        AgentEngine.cancel("用户点了首页的停下");
+    }
+
+    private void cancelEverything() {
+        if (voiceState != VOICE_IDLE) {
+            cancelVoice();
+            TtsSpeaker.get(this).speak("好的，不听了。");
+            return;
+        }
+        if (AgentEngine.isRunning()) {
+            AgentEngine.cancel("用户点了停");
+            TtsSpeaker.get(this).speak("好的，马上停。");
+        }
+    }
+
     @Override
     public void onCreate() {
         super.onCreate();
@@ -97,10 +193,11 @@ public class FloatingDotService extends Service {
         wm.getDefaultDisplay().getRealMetrics(dm);
         screenW = dm.widthPixels;
         screenH = dm.heightPixels;
-        dotSize = Ui.dp(this, 92);
+        dotSize = Ui.dp(this, Prefs.getDotSize(this));
         try {
             createChannel();
             startForeground(NOTIF_ID, buildNotification());
+            loadDotBitmaps(this);
             addDot();
             Log.i(TAG, "FloatingDotService started screen=" + screenW + "x" + screenH + " dotSize=" + dotSize);
         } catch (Exception e) {
@@ -109,8 +206,43 @@ public class FloatingDotService extends Service {
         }
     }
 
+    private void loadDotBitmaps(Context c) {
+        // Both the brand logo and the family's own picture are shown as round discs.
+        dotLogo = DotIcon.circle(DotIcon.logo(c), 320);
+        Bitmap custom = DotIcon.loadCustom(c);
+        dotCustomCircle = custom == null ? null : DotIcon.circle(custom, 320);
+    }
+
+    /** Re-read the preferred dot size (44–88dp) and resize the floating view in place. */
+    private void applyDotSize(Context c) {
+        int newSize = Ui.dp(c, Prefs.getDotSize(c));
+        if (newSize == dotSize && dotLp != null && dotLp.width == newSize) return;
+        boolean wasRight = dotLp == null || (dotLp.x + dotSize / 2f) >= screenW / 2f;
+        dotSize = newSize;
+        if (dotLp == null || dotView == null) return;
+        dotLp.width = dotSize;
+        dotLp.height = dotSize;
+        dotLp.x = wasRight ? Math.max(0, screenW - dotSize) : 0;
+        dotLp.y = clampY(dotLp.y);
+        safeUpdate(dotView, dotLp);
+        Prefs.setDotPos(this, dotLp.x, dotLp.y);
+        Log.i(TAG, "Dot resized to " + dotSize + "px");
+    }
+
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent != null) {
+            if (intent.getBooleanExtra("show_panel", false)) {
+                handler.post(() -> {
+                    if (dead) return;
+                    if (AgentEngine.isRunning() || voiceState != VOICE_IDLE) return;
+                    if (dotView == null) return; // permission missing / failed start
+                    showPanel();
+                });
+            } else if (intent.getBooleanExtra("start_voice", false)) {
+                handler.post(() -> { if (!dead && dotView != null) startListening(); });
+            }
+        }
         return START_STICKY;
     }
 
@@ -123,11 +255,15 @@ public class FloatingDotService extends Service {
     public void onDestroy() {
         dead = true;
         AgentEngine.cancel("小白点服务被关闭");
+        stopRecognizer();
+        handler.removeCallbacksAndMessages(null);
         if (snapAnim != null) snapAnim.cancel();
         removeViewQuietly(panelView);
         removeViewQuietly(contactsView);
         removeViewQuietly(confirmView);
+        removeViewQuietly(voiceView);
         removeViewQuietly(dotView);
+        voiceState = VOICE_IDLE;
         if (INSTANCE == this) INSTANCE = null;
         stopForeground(true);
         Log.i(TAG, "FloatingDotService destroyed");
@@ -178,73 +314,81 @@ public class FloatingDotService extends Service {
         wm.addView(dotView, dotLp);
     }
 
+    /**
+     * The dot itself: the round TapForMe logo (or the family's own circular picture) normally; a
+     * red disc with "X" while an agent task or voice input is running (tap to stop); a red "!" for
+     * 8s after a failure. Long-press hides the dot completely.
+     */
     private class DotView extends View {
         private final Paint bg = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint eye = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint shine = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint bmp = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
         private final Paint iconText = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint shadow = new Paint(Paint.ANTI_ALIAS_FLAG);
 
         DotView(Context c) {
             super(c);
             setLayerType(LAYER_TYPE_SOFTWARE, null);
             bg.setStyle(Paint.Style.FILL);
-            ring.setStyle(Paint.Style.STROKE);
-            ring.setStrokeWidth(Ui.dp(c, 1.2f));
-            ring.setColor(0x33000000);
-            eye.setStyle(Paint.Style.FILL);
-            eye.setColor(0xFF263238);
-            shine.setStyle(Paint.Style.FILL);
-            shine.setColor(0xCCFFFFFF);
             iconText.setColor(Color.WHITE);
             iconText.setTypeface(Typeface.DEFAULT_BOLD);
             iconText.setTextAlign(Paint.Align.CENTER);
+            shadow.setColor(0x55000000);
             setContentDescription("帮我点手机");
         }
 
         @Override
         protected void onDraw(Canvas canvas) {
             float cx = getWidth() / 2f, cy = getHeight() / 2f;
-            float r = Ui.dp(getContext(), 30);
-            boolean running = AgentEngine.isRunning();
+            boolean running = AgentEngine.isRunning() || voiceState != VOICE_IDLE;
             boolean failed = !running && failedState;
             if (running || failed) {
+                float r = Math.max(Ui.dp(getContext(), 16), getWidth() / 2f - Ui.dp(getContext(), 1));
                 bg.setColor(running ? (isPressed() ? 0xFFFF8A80 : 0xFFE53935)
                         : (isPressed() ? 0xFFFF8A80 : 0xFFD32F2F));
                 bg.setShadowLayer(Ui.dp(getContext(), 4), 0, Ui.dp(getContext(), 2), 0x66000000);
                 canvas.drawCircle(cx, cy, r, bg);
-                iconText.setTextSize(Ui.dp(getContext(), running ? 26 : 30));
-                String mark = running ? "停" : "!";
+                iconText.setTextSize(getWidth() * (running ? 0.44f : 0.5f));
+                String mark = running ? "X" : "!";
                 Paint.FontMetrics fm = iconText.getFontMetrics();
                 float baseline = cy - (fm.ascent + fm.descent) / 2f;
                 canvas.drawText(mark, cx, baseline, iconText);
                 return;
             }
-            bg.setColor(isPressed() ? 0xFFE3F2FD : 0xF5FFFFFF);
-            bg.setShadowLayer(Ui.dp(getContext(), 4), 0, Ui.dp(getContext(), 2), 0x66000000);
-            canvas.drawCircle(cx, cy, r, bg);
-            canvas.drawCircle(cx, cy, r, ring);
-            float ex = Ui.dp(getContext(), 9), ey = Ui.dp(getContext(), 2.5f), er = Ui.dp(getContext(), 3.6f);
-            canvas.drawCircle(cx - ex, cy - ey, er, eye);
-            canvas.drawCircle(cx + ex, cy - ey, er, eye);
-            canvas.drawCircle(cx - ex - er * 0.32f, cy - ey - er * 0.32f, er * 0.32f, shine);
-            canvas.drawCircle(cx + ex - er * 0.32f, cy - ey - er * 0.32f, er * 0.32f, shine);
-            Paint mouth = new Paint(Paint.ANTI_ALIAS_FLAG);
-            mouth.setStyle(Paint.Style.STROKE);
-            mouth.setStrokeCap(Paint.Cap.ROUND);
-            mouth.setStrokeWidth(Ui.dp(getContext(), 2.2f));
-            mouth.setColor(0xFF263238);
-            RectF rf = new RectF(cx - Ui.dp(getContext(), 7), cy + Ui.dp(getContext(), 4),
-                    cx + Ui.dp(getContext(), 7), cy + Ui.dp(getContext(), 14));
-            canvas.drawArc(rf, 25, 130, false, mouth);
+            if (dotCustomCircle != null) {
+                float s = getWidth() * (isPressed() ? 0.92f : 0.98f);
+                float l = cx - s / 2f, t = cy - s / 2f;
+                shadow.setStyle(Paint.Style.FILL);
+                canvas.drawCircle(cx, cy + Ui.dp(getContext(), 1), s / 2f, shadow);
+                canvas.drawBitmap(dotCustomCircle, null, new android.graphics.RectF(l, t, l + s, t + s), bmp);
+            } else if (dotLogo != null) {
+                float s = getWidth() * 0.98f * (isPressed() ? 0.94f : 1f);
+                float l = cx - s / 2f, t = cy - s / 2f;
+                shadow.setStyle(Paint.Style.FILL);
+                canvas.drawCircle(cx, cy + Ui.dp(getContext(), 1), s / 2f, shadow);
+                canvas.drawBitmap(dotLogo, null, new android.graphics.RectF(l, t, l + s, t + s), bmp);
+            }
         }
     }
 
     private class DotTouch implements View.OnTouchListener {
+        final long LONG_PRESS_MS = 550;
         float downRawX, downRawY;
         int startX, startY;
         boolean moved;
+        boolean longPressed;
         final int slop = ViewConfiguration.get(FloatingDotService.this).getScaledTouchSlop() * 2;
+        final Runnable longPress = new Runnable() {
+            @Override public void run() {
+                if (moved || longPressed || dead) return;
+                if (AgentEngine.isRunning() || voiceState != VOICE_IDLE) return; // busy: a tap stops, don't close
+                longPressed = true;
+                if (dotView != null) {
+                    dotView.setPressed(false);
+                    dotView.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
+                }
+                closeDot();
+            }
+        };
 
         @Override
         public boolean onTouch(View v, MotionEvent e) {
@@ -255,12 +399,17 @@ public class FloatingDotService extends Service {
                     startX = dotLp.x;
                     startY = dotLp.y;
                     moved = false;
+                    longPressed = false;
                     v.setPressed(true);
+                    handler.postDelayed(longPress, LONG_PRESS_MS);
                     return true;
                 case MotionEvent.ACTION_MOVE: {
                     float dx = e.getRawX() - downRawX;
                     float dy = e.getRawY() - downRawY;
-                    if (!moved && Math.hypot(dx, dy) > slop) moved = true;
+                    if (!moved && Math.hypot(dx, dy) > slop) {
+                        moved = true;
+                        handler.removeCallbacks(longPress);
+                    }
                     if (moved) {
                         dotLp.x = clampX(Math.round(startX + dx));
                         dotLp.y = clampY(Math.round(startY + dy));
@@ -270,23 +419,39 @@ public class FloatingDotService extends Service {
                     return true;
                 }
                 case MotionEvent.ACTION_UP:
+                    handler.removeCallbacks(longPress);
                     v.setPressed(false);
+                    if (longPressed) return true;
                     if (moved) snapToEdge();
                     else if (AgentEngine.isRunning()) {
                         AgentEngine.cancel("用户点了小白点上的停");
                         TtsSpeaker.get(FloatingDotService.this).speak("好的，马上停。");
                         Toast.makeText(FloatingDotService.this, "正在停下…", Toast.LENGTH_SHORT).show();
+                    } else if (voiceState != VOICE_IDLE) {
+                        cancelVoice();
+                        TtsSpeaker.get(FloatingDotService.this).speak("好的，不听了。");
                     } else {
                         togglePanel();
                     }
                     return true;
                 case MotionEvent.ACTION_CANCEL:
+                    handler.removeCallbacks(longPress);
                     v.setPressed(false);
                     if (moved) snapToEdge();
                     return true;
             }
             return false;
         }
+    }
+
+    /** Long-press on the dot: say goodbye and take the floating dot off the screen. */
+    private void closeDot() {
+        Log.i(TAG, "Dot long-pressed: closing floating dot");
+        Toast.makeText(getApplicationContext(), "小白点已关闭，想再用时打开「帮我点手机」", Toast.LENGTH_LONG).show();
+        TtsSpeaker.get(this).speak("好的，小白点收起来了。");
+        handler.postDelayed(() -> {
+            try { stopSelf(); } catch (Exception ignored) {}
+        }, 450);
     }
 
     private void snapToEdge() {
@@ -319,11 +484,11 @@ public class FloatingDotService extends Service {
     // ---------------------------------------------------------------- panels
 
     private void togglePanel() {
-        if (AgentEngine.isRunning()) {
-            AgentEngine.cancel("用户点了小白点上的停");
+        if (AgentEngine.isRunning() || voiceState != VOICE_IDLE) {
+            cancelEverything();
             return;
         }
-        if (panelView != null || contactsView != null || confirmView != null) {
+        if (panelView != null || contactsView != null || confirmView != null || voiceView != null) {
             closePanels();
         } else {
             showPanel();
@@ -334,9 +499,11 @@ public class FloatingDotService extends Service {
         removeViewQuietly(panelView);
         removeViewQuietly(contactsView);
         removeViewQuietly(confirmView);
+        removeViewQuietly(voiceView);
         panelView = null;
         contactsView = null;
         confirmView = null;
+        voiceView = null;
         TtsSpeaker.get(this).stop();
     }
 
@@ -370,23 +537,29 @@ public class FloatingDotService extends Service {
 
     private void showPanel() {
         closePanels();
-        int cardW = Ui.dp(this, 320);
+        int cardW = Ui.dp(this, 330);
         LinearLayout card = makeCard();
-        TextView title = Ui.center(Ui.text(this, "今天想做什么？", 23, Ui.INK, true));
-        card.addView(title, Ui.matchWrap());
-        TextView sub = Ui.center(Ui.text(this, "点一下大图标，我来帮你", 14, Ui.GRAY, false));
+        card.addView(panelHeader(this::closePanels), Ui.matchWrap());
+        TextView title = Ui.text(this, "今天想做什么？", 23, Ui.INK, true);
+        card.addView(title, Ui.margins(this, Ui.matchWrap(), 0, 10, 0, 0));
+        TextView sub = Ui.text(this, "点一下大按钮，或者直接说一句", 13.5f, Ui.MUTED, false);
         card.addView(sub, Ui.margins(this, Ui.matchWrap(), 0, 3, 0, 12));
 
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER);
-        row.addView(optionView(R.drawable.ic_action_taxi, "打车",
-                0xFFFFFBF4, 0xFFFFECD6, 0xFFFFDDBA, 0xFFFFC266, 0xFFFF8A3D, this::handleTaxi), optionParams(5, 5));
-        row.addView(optionView(R.drawable.ic_action_video, "视频",
-                0xFFF3FDF9, 0xFFDDF6EC, 0xFFBFEADB, 0xFF3DD9B0, 0xFF0D9488, this::handleVideo), optionParams(5, 5));
-        card.addView(row, Ui.matchWrap());
+        card.addView(actionTile(R.drawable.ic_action_video, "打视频", "看看家人，说说话",
+                new int[]{0xFFF1FDF9, 0xFFDDF7EE}, 0xFFBDEBDC, new int[]{0xFF3DD9B0, 0xFF0D9488},
+                0xFF4E8C80, this::handleVideo), Ui.margins(this, Ui.matchWrap(), 0, 0, 0, 8));
+        card.addView(actionTile(R.drawable.ic_action_voice, "打语音", "像打电话一样聊聊",
+                new int[]{0xFFF2F6FF, 0xFFE4EDFF}, 0xFFC9DBFF, new int[]{0xFF7C9CFF, 0xFF3F6BE0},
+                0xFF4B6BA8, this::handleVoice), Ui.margins(this, Ui.matchWrap(), 0, 0, 0, 8));
+        card.addView(actionTile(R.drawable.ic_action_taxi, "打车", "还在准备中，先不叫车",
+                new int[]{0xFFFFFBF4, 0xFFFFEFD9}, 0xFFFFE0BC, new int[]{0xFFFFC266, 0xFFFF8A3D},
+                0xFFB0763A, this::handleTaxi), Ui.margins(this, Ui.matchWrap(), 0, 0, 0, 0));
 
-        WindowManager.LayoutParams lp = cardLp(cardW, ViewGroup.LayoutParams.WRAP_CONTENT, Math.round(screenH * 0.28f));
+        Button voice = voiceButton("说一句，我来听", this::startListening);
+        card.addView(voice, Ui.margins(this, Ui.matchWrap(), 0, 12, 0, 0));
+        card.addView(trustFoot("只做你确认的事，不会乱点东西"), Ui.margins(this, Ui.matchWrap(), 0, 10, 0, 0));
+
+        WindowManager.LayoutParams lp = cardLp(cardW, ViewGroup.LayoutParams.WRAP_CONTENT, Math.round(screenH * 0.18f));
         try {
             wm.addView(card, lp);
             panelView = card;
@@ -394,7 +567,121 @@ public class FloatingDotService extends Service {
             Log.e(TAG, "showPanel failed: " + e);
             return;
         }
-        TtsSpeaker.get(this).speak("今天想做什么？点一下打车，或者视频。");
+        TtsSpeaker.get(this).speak("今天想做什么？可以打视频、打语音，或者点下面说一句。");
+    }
+
+    // ---- v0.4 floating panel design helpers ------------------------------------------------
+
+    /** Small brand row with the round logo on the left and a soft round close button on the right. */
+    private LinearLayout panelHeader(Runnable onClose) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        ImageView mark = new ImageView(this);
+        if (dotLogo != null) mark.setImageBitmap(dotLogo);
+        else mark.setImageResource(R.drawable.ic_notification);
+        row.addView(mark, new LinearLayout.LayoutParams(Ui.dp(this, 28), Ui.dp(this, 28)));
+        TextView brand = Ui.text(this, "帮我点手机", 13, 0xFF7B8D9F, true);
+        LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bp.setMargins(Ui.dp(this, 7), 0, 0, 0);
+        row.addView(brand, bp);
+        View spacer = new View(this);
+        row.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
+        FrameLayout close = new FrameLayout(this);
+        close.setBackground(Ui.ovalGradient(new int[]{0xFFF1F5F9, 0xFFE8EEF5}));
+        close.setClickable(true);
+        close.setFocusable(true);
+        close.setContentDescription("关闭");
+        ImageView x = new ImageView(this);
+        x.setImageResource(R.drawable.ic_close);
+        x.setColorFilter(0xFF64748B);
+        x.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        close.addView(x, new FrameLayout.LayoutParams(Ui.dp(this, 15), Ui.dp(this, 15), Gravity.CENTER));
+        close.setOnClickListener(v -> onClose.run());
+        row.addView(close, new LinearLayout.LayoutParams(Ui.dp(this, 32), Ui.dp(this, 32)));
+        return row;
+    }
+
+    /** One big horizontal choice tile: round icon badge + label + one-line hint + chevron. */
+    private View actionTile(int iconRes, String label, String hint, int[] bg, int border, int[] badgeColors,
+                            int hintColor, Runnable action) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.HORIZONTAL);
+        box.setGravity(Gravity.CENTER_VERTICAL);
+        box.setPadding(Ui.dp(this, 12), Ui.dp(this, 12), Ui.dp(this, 12), Ui.dp(this, 12));
+        box.setBackground(Ui.gradient(GradientDrawable.Orientation.TL_BR, bg, Ui.dp(this, 22), Ui.dp(this, 1), border));
+        box.setElevation(Ui.dp(this, 1));
+        box.setClickable(true);
+        box.setFocusable(true);
+        box.setContentDescription(label);
+
+        FrameLayout badge = new FrameLayout(this);
+        badge.setBackground(Ui.ovalGradient(badgeColors));
+        badge.setElevation(Ui.dp(this, 3));
+        ImageView icon = new ImageView(this);
+        icon.setImageResource(iconRes);
+        icon.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        badge.addView(icon, new FrameLayout.LayoutParams(Ui.dp(this, 30), Ui.dp(this, 30), Gravity.CENTER));
+        box.addView(badge, new LinearLayout.LayoutParams(Ui.dp(this, 56), Ui.dp(this, 56)));
+
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        texts.addView(Ui.text(this, label, 21, Ui.INK, true));
+        texts.addView(Ui.text(this, hint, 12.5f, hintColor, false),
+                Ui.margins(this, Ui.matchWrap(), 0, 1, 0, 0));
+        LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        tp.setMargins(Ui.dp(this, 12), 0, Ui.dp(this, 6), 0);
+        box.addView(texts, tp);
+
+        ImageView arrow = new ImageView(this);
+        arrow.setImageResource(R.drawable.ic_chevron_right);
+        arrow.setColorFilter(hintColor);
+        arrow.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        box.addView(arrow, new LinearLayout.LayoutParams(Ui.dp(this, 22), Ui.dp(this, 22)));
+        box.setOnClickListener(v -> action.run());
+        return box;
+    }
+
+    /** Teal gradient "speak to me" button used on the main panel. */
+    private Button voiceButton(String label, Runnable action) {
+        Button b = new Button(this);
+        b.setText(label);
+        b.setTextSize(19);
+        b.setTextColor(Color.WHITE);
+        b.setAllCaps(false);
+        b.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                new int[]{0xFF1BB9A0, 0xFF0B8B7C});
+        g.setCornerRadius(Ui.dp(this, 20));
+        b.setBackground(g);
+        b.setElevation(Ui.dp(this, 3));
+        b.setStateListAnimator(null);
+        b.setMinHeight(Ui.dp(this, 58));
+        b.setMinimumHeight(Ui.dp(this, 58));
+        Ui.setButtonIcon(b, R.drawable.ic_mic, Color.WHITE, 21);
+        b.setContentDescription("语音输入");
+        b.setOnClickListener(v -> action.run());
+        return b;
+    }
+
+    /** Tiny centered reassurance line at the bottom of the panel. */
+    private LinearLayout trustFoot(String s) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER);
+        ImageView sh = new ImageView(this);
+        sh.setImageResource(R.drawable.ic_shield);
+        sh.setColorFilter(0xFF7B8D9F);
+        sh.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        row.addView(sh, new LinearLayout.LayoutParams(Ui.dp(this, 14), Ui.dp(this, 14)));
+        TextView t = Ui.text(this, s, 11.5f, 0xFF8A9BAD, false);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(Ui.dp(this, 5), 0, 0, 0);
+        row.addView(t, lp);
+        return row;
     }
 
     private LinearLayout.LayoutParams optionParams(int left, int right) {
@@ -447,16 +734,25 @@ public class FloatingDotService extends Service {
 
     private void handleVideo() {
         closePanels();
-        showContactsPanel();
+        showContactsPanel(PolicyEngine.MODE_VIDEO);
     }
 
-    private void showContactsPanel() {
+    private void handleVoice() {
         closePanels();
+        showContactsPanel(PolicyEngine.MODE_VOICE);
+    }
+
+    private void showContactsPanel(String mode) {
+        closePanels();
+        final boolean voice = PolicyEngine.MODE_VOICE.equals(mode);
         List<Contact> contacts = Prefs.getContacts(this);
-        int cardW = Ui.dp(this, 326);
+        int cardW = Ui.dp(this, 330);
         LinearLayout card = makeCard();
-        TextView title = Ui.center(Ui.text(this, "打给谁？", 23, Ui.INK, true));
-        card.addView(title, Ui.matchWrap());
+        card.addView(panelHeader(this::closePanels), Ui.matchWrap());
+        TextView title = Ui.text(this, voice ? "打语音给谁？" : "打视频给谁？", 23, Ui.INK, true);
+        card.addView(title, Ui.margins(this, Ui.matchWrap(), 0, 10, 0, 0));
+        TextView sub = Ui.text(this, "点一下名字，就能打给 TA", 13.5f, Ui.MUTED, false);
+        card.addView(sub, Ui.margins(this, Ui.matchWrap(), 0, 3, 0, 10));
         if (contacts.isEmpty()) {
             TextView msg = Ui.center(Ui.text(this, "还没有常用联系人。\n请让家人在“帮我点手机”里添加。",
                     17, Ui.GRAY, false));
@@ -464,8 +760,9 @@ public class FloatingDotService extends Service {
             card.addView(msg, Ui.matchWrap());
             Button ok = bigButton("知道了", 0xFFEEF2F6, Ui.INK, R.drawable.ic_check);
             ok.setOnClickListener(v -> closePanels());
+            ok.setTextSize(19);
             card.addView(ok, Ui.margins(this, Ui.matchWrap(), 0, 0, 0, 0));
-            showCard(card, contactsView, cardW, Math.round(screenH * 0.34f));
+            showCard(card, cardW, Math.round(screenH * 0.28f));
             contactsView = card;
             TtsSpeaker.get(this).speak("还没有常用联系人，先让家人帮你添加一下。");
             return;
@@ -474,22 +771,23 @@ public class FloatingDotService extends Service {
         for (int i = 0; i < shown; i++) {
             final Contact c = contacts.get(i);
             View row = contactRow(c);
-            row.setOnClickListener(v -> showConfirm(c));
-            card.addView(row, Ui.margins(this, Ui.matchWrap(), 0, i == 0 ? 12 : 6, 0, 0));
+            row.setOnClickListener(v -> showConfirm(c, mode));
+            card.addView(row, Ui.margins(this, Ui.matchWrap(), 0, i == 0 ? 0 : 7, 0, 0));
         }
         if (contacts.size() > shown) {
             TextView more = Ui.center(Ui.text(this, "只显示前 8 位，其他的请让家人调整顺序", 13, Ui.GRAY, false));
             card.addView(more, Ui.margins(this, Ui.matchWrap(), 0, 6, 0, 0));
         }
         Button cancel = bigButton("算了，不打了", 0xFFEEF2F6, Ui.INK, R.drawable.ic_close);
+        cancel.setTextSize(19);
         cancel.setOnClickListener(v -> closePanels());
         card.addView(cancel, Ui.margins(this, Ui.matchWrap(), 0, 12, 0, 0));
-        showCard(card, contactsView, cardW, Math.round(screenH * 0.20f));
+        showCard(card, cardW, Math.round(screenH * 0.14f));
         contactsView = card;
-        TtsSpeaker.get(this).speak("打给谁？点一下要打的人。");
+        TtsSpeaker.get(this).speak(voice ? "想给谁打语音？点一下名字。" : "想给谁打视频？点一下名字。");
     }
 
-    private void showCard(LinearLayout card, View unused, int w, int y) {
+    private void showCard(LinearLayout card, int w, int y) {
         WindowManager.LayoutParams lp = cardLp(w, ViewGroup.LayoutParams.WRAP_CONTENT, y);
         try {
             wm.addView(card, lp);
@@ -514,8 +812,7 @@ public class FloatingDotService extends Service {
         LinearLayout.LayoutParams ap = new LinearLayout.LayoutParams(Ui.dp(this, 48), Ui.dp(this, 48));
         row.addView(avatar, ap);
 
-        TextView name = Ui.text(this, c.nickname == null || c.nickname.isEmpty() ? c.wechatName : c.nickname,
-                22, Ui.INK, true);
+        TextView name = Ui.text(this, displayName(c), 22, Ui.INK, true);
         LinearLayout.LayoutParams np = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         np.setMargins(Ui.dp(this, 14), 0, Ui.dp(this, 8), 0);
         row.addView(name, np);
@@ -534,16 +831,18 @@ public class FloatingDotService extends Service {
         return new String(Character.toChars(s.trim().codePointAt(0)));
     }
 
-    private void showConfirm(Contact c) {
+    private void showConfirm(Contact c, String mode) {
         closePanels();
-        int cardW = Ui.dp(this, 326);
+        final boolean voice = PolicyEngine.MODE_VOICE.equals(mode);
+        int cardW = Ui.dp(this, 330);
         LinearLayout card = makeCard();
 
         FrameLayout badge = new FrameLayout(this);
-        badge.setBackground(Ui.ovalGradient(new int[]{0xFF3DD9B0, 0xFF0D9488}));
+        badge.setBackground(Ui.ovalGradient(voice ? new int[]{0xFF7C9CFF, 0xFF3F6BE0}
+                : new int[]{0xFF3DD9B0, 0xFF0D9488}));
         badge.setElevation(Ui.dp(this, 5));
         ImageView badgeIcon = new ImageView(this);
-        badgeIcon.setImageResource(R.drawable.ic_action_video);
+        badgeIcon.setImageResource(voice ? R.drawable.ic_action_voice : R.drawable.ic_action_video);
         badgeIcon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         badge.addView(badgeIcon, new FrameLayout.LayoutParams(Ui.dp(this, 36), Ui.dp(this, 36), Gravity.CENTER));
         LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(Ui.dp(this, 64), Ui.dp(this, 64));
@@ -551,18 +850,27 @@ public class FloatingDotService extends Service {
         badgeLp.bottomMargin = Ui.dp(this, 8);
         card.addView(badge, badgeLp);
 
-        TextView title = Ui.center(Ui.text(this, "给" + c.nickname + "打微信视频，\n对吗？", 24, Ui.INK, true));
+        TextView kicker = Ui.center(Ui.text(this, voice ? "语音通话" : "视频通话", 12.5f, Ui.MUTED, true));
+        card.addView(kicker, Ui.matchWrap());
+
+        TextView title = Ui.center(Ui.text(this, "给" + displayName(c) + (voice ? "打微信语音，" : "打微信视频，")
+                + "\n对吗？", 24, Ui.INK, true));
         title.setPadding(0, Ui.dp(this, 2), 0, Ui.dp(this, 2));
-        card.addView(title, Ui.matchWrap());
+        card.addView(title, Ui.margins(this, Ui.matchWrap(), 0, 2, 0, 0));
+        TextView note = Ui.center(Ui.text(this, voice ? "会用微信打语音电话给 TA" : "会用微信打视频电话给 TA",
+                13, Ui.MUTED, false));
+        card.addView(note, Ui.margins(this, Ui.matchWrap(), 0, 4, 0, 0));
 
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
-        Button yes = bigButton("打视频", 0xFF0F9D8A, Color.WHITE, R.drawable.ic_action_video);
+        Button yes = callButton(voice ? "打语音" : "打视频",
+                voice ? new int[]{0xFF6E90FF, 0xFF3F6BE0} : new int[]{0xFF1BB9A0, 0xFF0B8B7C},
+                voice ? R.drawable.ic_action_voice : R.drawable.ic_action_video);
         Button no = bigButton("算了", 0xFFEEF2F6, Ui.INK, R.drawable.ic_close);
         LinearLayout.LayoutParams yp = new LinearLayout.LayoutParams(0, Ui.dp(this, 78), 1f);
-        yp.setMargins(0, Ui.dp(this, 16), Ui.dp(this, 6), 0);
+        yp.setMargins(0, Ui.dp(this, 18), Ui.dp(this, 6), 0);
         LinearLayout.LayoutParams np = new LinearLayout.LayoutParams(0, Ui.dp(this, 78), 1f);
-        np.setMargins(Ui.dp(this, 6), Ui.dp(this, 16), 0, 0);
+        np.setMargins(Ui.dp(this, 6), Ui.dp(this, 18), 0, 0);
         row.addView(no, np);
         row.addView(yes, yp);
         card.addView(row, Ui.matchWrap());
@@ -572,13 +880,13 @@ public class FloatingDotService extends Service {
 
         yes.setOnClickListener(v -> {
             closePanels();
-            startVideoRequest(c);
+            startCallRequest(c, mode);
         });
         no.setOnClickListener(v -> {
             closePanels();
             TtsSpeaker.get(this).speak("好的，不打了。");
         });
-        WindowManager.LayoutParams lp = cardLp(cardW, ViewGroup.LayoutParams.WRAP_CONTENT, Math.round(screenH * 0.29f));
+        WindowManager.LayoutParams lp = cardLp(cardW, ViewGroup.LayoutParams.WRAP_CONTENT, Math.round(screenH * 0.24f));
         try {
             wm.addView(card, lp);
             confirmView = card;
@@ -586,7 +894,29 @@ public class FloatingDotService extends Service {
             Log.e(TAG, "showConfirm failed: " + e);
             return;
         }
-        TtsSpeaker.get(this).speak("给" + c.nickname + "打微信视频，对吗？对的话，点绿色的打视频。");
+        TtsSpeaker.get(this).speak("给" + displayName(c) + (voice
+                ? "打微信语音，对吗？对的话，点蓝色的打语音。" : "打微信视频，对吗？对的话，点绿色的打视频。"));
+    }
+
+    /** Big gradient call button on the confirmation card (teal for video, blue for voice). */
+    private Button callButton(String label, int[] colors, int iconRes) {
+        Button b = new Button(this);
+        b.setText(label);
+        b.setTextSize(24);
+        b.setTextColor(Color.WHITE);
+        b.setAllCaps(false);
+        b.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        b.setGravity(Gravity.CENTER);
+        GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TL_BR, colors);
+        g.setCornerRadius(Ui.dp(this, 20));
+        b.setBackground(g);
+        b.setElevation(Ui.dp(this, 3));
+        b.setStateListAnimator(null);
+        b.setMinHeight(Ui.dp(this, 78));
+        b.setMinimumHeight(Ui.dp(this, 78));
+        b.setPadding(Ui.dp(this, 8), Ui.dp(this, 8), Ui.dp(this, 8), Ui.dp(this, 8));
+        Ui.setButtonIcon(b, iconRes, Color.WHITE, 24);
+        return b;
     }
 
     private Button bigButton(String label, int bg, int fg, int iconRes) {
@@ -606,24 +936,299 @@ public class FloatingDotService extends Service {
         return b;
     }
 
-    /**
-     * The user confirmed a contact. Run the guarded WeChat skill in the background. The final tap
-     * on "视频通话" only happens when the on-device dial gate is open (off by default in this
-     * prototype), otherwise the run stops at that button as a dry run and says so.
-     */
-    private void startVideoRequest(Contact c) {
+    // ---------------------------------------------------------------- voice input (plan A)
+
+    private void startListening() {
+        if (dead) return;
         if (AgentEngine.isRunning()) {
             Toast.makeText(this, "正在办另一件事，请稍等", Toast.LENGTH_SHORT).show();
             return;
         }
+        if (voiceState != VOICE_IDLE) return;
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            Log.i(TAG, "voice: RECORD_AUDIO not granted");
+            Toast.makeText(this, "还没有麦克风权限，请让家人在设置里打开", Toast.LENGTH_LONG).show();
+            TtsSpeaker.get(this).speak("还没有麦克风权限，请让家人在设置里打开。");
+            return;
+        }
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            Log.w(TAG, "voice: no recognition service available");
+            Toast.makeText(this, "这台手机暂时不能语音识别，请点图标", Toast.LENGTH_LONG).show();
+            TtsSpeaker.get(this).speak("这台手机暂时不能语音识别，请点图标。");
+            return;
+        }
+        closePanels();
+        TtsSpeaker.get(this).stop();
+        voiceState = VOICE_LISTENING;
+        voiceHeardSomething = false;
+        voiceResultDelivered = false;
+        if (dotView != null) dotView.invalidate();
+        showListeningCard();
+        try {
+            recognizer = SpeechRecognizer.createSpeechRecognizer(this);
+            recognizer.setRecognitionListener(new VoiceListener());
+            Intent ri = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+            ri.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+            ri.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN");
+            ri.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "zh-CN");
+            ri.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3);
+            ri.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false);
+            ri.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, getPackageName());
+            ri.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L);
+            recognizer.startListening(ri);
+            handler.removeCallbacks(voiceTimeout);
+            handler.postDelayed(voiceTimeout, 12000);
+            Log.i(TAG, "voice: listening started, recognizer="
+                    + (recognizer == null ? "null" : recognizer.getClass().getSimpleName()));
+        } catch (Exception e) {
+            Log.e(TAG, "voice: startListening failed " + e);
+            stopRecognizer();
+            onVoiceFailed("语音识别没能启动，请再试一次");
+        }
+    }
+
+    private void showListeningCard() {
+        removeViewQuietly(voiceView);
+        int cardW = Ui.dp(this, 330);
+        LinearLayout card = makeCard();
+        FrameLayout ring = new FrameLayout(this);
+        ring.setBackground(Ui.ovalGradient(new int[]{0xFFE3F8F2, 0xFFD2F2E9}));
+        FrameLayout badge = new FrameLayout(this);
+        badge.setBackground(Ui.ovalGradient(new int[]{0xFF3DD9B0, 0xFF0D9488}));
+        badge.setElevation(Ui.dp(this, 4));
+        ImageView ic = new ImageView(this);
+        ic.setImageResource(R.drawable.ic_mic);
+        ic.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        badge.addView(ic, new FrameLayout.LayoutParams(Ui.dp(this, 34), Ui.dp(this, 34), Gravity.CENTER));
+        ring.addView(badge, new FrameLayout.LayoutParams(Ui.dp(this, 68), Ui.dp(this, 68), Gravity.CENTER));
+        LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(Ui.dp(this, 92), Ui.dp(this, 92));
+        badgeLp.gravity = Gravity.CENTER_HORIZONTAL;
+        badgeLp.bottomMargin = Ui.dp(this, 6);
+        card.addView(ring, badgeLp);
+
+        TextView title = Ui.center(Ui.text(this, "我在听，您说…", 24, Ui.INK, true));
+        title.setContentDescription("正在听");
+        card.addView(title, Ui.matchWrap());
+        TextView hint = Ui.center(Ui.text(this, "比如：给姐姐打个视频\n或者说：给陈浩打个语音", 15, Ui.MUTED, false));
+        hint.setLineSpacing(Ui.dp(this, 4), 1f);
+        card.addView(hint, Ui.margins(this, Ui.matchWrap(), 0, 8, 0, 14));
+        Button stop = bigButton("不说了", 0xFFEEF2F6, Ui.INK, R.drawable.ic_close);
+        stop.setTextSize(19);
+        stop.setOnClickListener(v -> {
+            cancelVoice();
+            TtsSpeaker.get(this).speak("好的，不听了。");
+        });
+        card.addView(stop, Ui.matchWrap());
+        WindowManager.LayoutParams lp = cardLp(cardW, ViewGroup.LayoutParams.WRAP_CONTENT, Math.round(screenH * 0.24f));
+        try {
+            wm.addView(card, lp);
+            voiceView = card;
+        } catch (Exception e) {
+            Log.e(TAG, "showListeningCard failed: " + e);
+        }
+    }
+
+    private void showVoiceMessageCard(String message, boolean retry) {
+        removeViewQuietly(voiceView);
+        voiceView = null;
+        int cardW = Ui.dp(this, 330);
+        LinearLayout card = makeCard();
+        FrameLayout ring = new FrameLayout(this);
+        ring.setBackground(Ui.ovalGradient(new int[]{0xFFFFF1DF, 0xFFFFE5CB}));
+        FrameLayout badge = new FrameLayout(this);
+        badge.setBackground(Ui.ovalGradient(new int[]{0xFFFFC266, 0xFFFF8A3D}));
+        badge.setElevation(Ui.dp(this, 4));
+        ImageView ic = new ImageView(this);
+        ic.setImageResource(R.drawable.ic_mic);
+        ic.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        badge.addView(ic, new FrameLayout.LayoutParams(Ui.dp(this, 34), Ui.dp(this, 34), Gravity.CENTER));
+        ring.addView(badge, new FrameLayout.LayoutParams(Ui.dp(this, 68), Ui.dp(this, 68), Gravity.CENTER));
+        LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(Ui.dp(this, 92), Ui.dp(this, 92));
+        badgeLp.gravity = Gravity.CENTER_HORIZONTAL;
+        badgeLp.bottomMargin = Ui.dp(this, 6);
+        card.addView(ring, badgeLp);
+
+        TextView title = Ui.center(Ui.text(this, message == null || message.isEmpty() ? "没太听清，您再说一次好吗？" : message, 21, Ui.INK, true));
+        card.addView(title, Ui.matchWrap());
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        Button again = bigButton("再说一次", 0xFF0F9D8A, Color.WHITE, R.drawable.ic_mic);
+        Button cancel = bigButton("算了", 0xFFEEF2F6, Ui.INK, R.drawable.ic_close);
+        again.setTextSize(21);
+        cancel.setTextSize(21);
+        LinearLayout.LayoutParams ap = new LinearLayout.LayoutParams(0, Ui.dp(this, 72), 1.25f);
+        ap.setMargins(0, Ui.dp(this, 16), Ui.dp(this, 5), 0);
+        LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(0, Ui.dp(this, 72), 1f);
+        cp.setMargins(Ui.dp(this, 5), Ui.dp(this, 16), 0, 0);
+        row.addView(cancel, cp);
+        row.addView(again, ap);
+        card.addView(row, Ui.matchWrap());
+        again.setOnClickListener(v -> {
+            closePanels();
+            startListening();
+        });
+        cancel.setOnClickListener(v -> {
+            closePanels();
+            TtsSpeaker.get(this).speak("好的。");
+        });
+        WindowManager.LayoutParams lp = cardLp(cardW, ViewGroup.LayoutParams.WRAP_CONTENT, Math.round(screenH * 0.24f));
+        try {
+            wm.addView(card, lp);
+            voiceView = card;
+        } catch (Exception e) {
+            Log.e(TAG, "showVoiceMessageCard failed: " + e);
+        }
+        if (message != null && !message.isEmpty()) TtsSpeaker.get(this).speak(message);
+    }
+
+    private class VoiceListener implements RecognitionListener {
+        @Override public void onReadyForSpeech(Bundle params) { Log.i(TAG, "voice: ready"); }
+        @Override public void onBeginningOfSpeech() { voiceHeardSomething = true; }
+        @Override public void onRmsChanged(float rmsdB) {}
+        @Override public void onBufferReceived(byte[] buffer) {}
+        @Override public void onEndOfSpeech() { Log.i(TAG, "voice: end of speech"); }
+        @Override public void onPartialResults(Bundle partialResults) {}
+
+        @Override
+        public void onResults(Bundle results) {
+            if (voiceState != VOICE_LISTENING) return;
+            handler.removeCallbacks(voiceTimeout);
+            ArrayList<String> list = results == null ? null
+                    : results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+            String text = list == null || list.isEmpty() ? "" : (list.get(0) == null ? "" : list.get(0).trim());
+            Log.i(TAG, "voice: results n=" + (list == null ? 0 : list.size()) + " text=" + text);
+            destroyRecognizerOnly();
+            if (text.isEmpty()) {
+                onVoiceFailed("没听清，您再说一次好吗？");
+                return;
+            }
+            startParsing(text);
+        }
+
+        @Override
+        public void onError(int error) {
+            if (voiceState != VOICE_LISTENING) return;
+            handler.removeCallbacks(voiceTimeout);
+            Log.i(TAG, "voice: onError " + error);
+            destroyRecognizerOnly();
+            String msg;
+            if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+                msg = "没听清，您再说一次好吗？";
+            } else if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+                msg = "还没有麦克风权限，请让家人在设置里打开";
+            } else if (error == SpeechRecognizer.ERROR_NETWORK || error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT
+                    || error == SpeechRecognizer.ERROR_SERVER) {
+                msg = "语音识别没连上，请再试一次，或者点图标";
+            } else if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) {
+                msg = "语音识别正忙，请稍等一下再说";
+            } else {
+                msg = "没听清，您再说一次好吗？";
+            }
+            onVoiceFailed(msg);
+        }
+
+        @Override public void onEvent(int eventType, Bundle params) {}
+    }
+
+    private void destroyRecognizerOnly() {
+        try {
+            if (recognizer != null) { recognizer.destroy(); }
+        } catch (Exception ignored) {}
+        recognizer = null;
+    }
+
+    private void stopRecognizer() {
+        try {
+            if (recognizer != null) { recognizer.cancel(); recognizer.destroy(); }
+        } catch (Exception ignored) {}
+        recognizer = null;
+    }
+
+    /** Stop listening or abandon parsing and return the dot to its normal logo look. */
+    private void cancelVoice() {
+        handler.removeCallbacks(voiceTimeout);
+        stopRecognizer();
+        voiceState = VOICE_IDLE;
+        removeViewQuietly(voiceView);
+        voiceView = null;
+        if (dotView != null) dotView.invalidate();
+    }
+
+    private void onVoiceFailed(String message) {
+        handler.removeCallbacks(voiceTimeout);
+        stopRecognizer();
+        voiceState = VOICE_IDLE;
+        if (dotView != null) dotView.invalidate();
+        Log.i(TAG, "voice: failed -> " + message);
+        showVoiceMessageCard(message, true);
+    }
+
+    private void startParsing(final String transcript) {
+        voiceState = VOICE_PARSING;
+        if (dotView != null) dotView.invalidate();
+        removeViewQuietly(voiceView);
+        voiceView = null;
+        final Context app = getApplicationContext();
+        final List<Contact> contacts = Prefs.getContacts(this);
+        new Thread(() -> {
+            VoiceCommandParser.Result r;
+            try {
+                r = VoiceCommandParser.resolve(app, transcript, contacts);
+            } catch (Exception e) {
+                Log.e(TAG, "voice: parse crashed " + e);
+                r = new VoiceCommandParser.Result();
+                r.error = "解析出错";
+                r.reply = "没太听清，您再说一次好吗？";
+            }
+            final VoiceCommandParser.Result result = r;
+            handler.post(() -> onVoiceParsed(result));
+        }, "voice-parse").start();
+    }
+
+    private void onVoiceParsed(VoiceCommandParser.Result r) {
+        if (dead) return;
+        voiceState = VOICE_IDLE;
+        if (dotView != null) dotView.invalidate();
+        Log.i(TAG, "voice: parsed intent=" + r.intent + " contactId=" + r.contactId
+                + " conf=" + r.confidence + " error=" + r.error);
+        if (!r.ok()) {
+            showVoiceMessageCard("没太听清，您再说一次好吗？", true);
+            return;
+        }
+        if (VoiceCommandParser.INTENT_VIDEO.equals(r.intent) && r.contact != null) {
+            showConfirm(r.contact, PolicyEngine.MODE_VIDEO);
+        } else if (VoiceCommandParser.INTENT_VOICE.equals(r.intent) && r.contact != null) {
+            showConfirm(r.contact, PolicyEngine.MODE_VOICE);
+        } else if (VoiceCommandParser.INTENT_TAXI.equals(r.intent)) {
+            handleTaxi();
+        } else {
+            showVoiceMessageCard(r.reply, true);
+        }
+    }
+
+    // ---------------------------------------------------------------- agent
+
+    /**
+     * The user confirmed a contact and the call type (video / voice). Run the guarded WeChat
+     * skill in the background. The call is placed only when the on-device dial gate is open
+     * (default on; the debug probe can still close it to rehearse without dialling).
+     */
+    private void startCallRequest(Contact c, String mode) {
+        if (AgentEngine.isRunning()) {
+            Toast.makeText(this, "正在办另一件事，请稍等", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        final boolean voice = PolicyEngine.MODE_VOICE.equals(mode);
         final boolean allowDial = Prefs.isDialGateOpen(this);
-        Log.i(TAG, "Video request confirmed for contact id=" + c.id + " allowDial=" + allowDial);
+        Log.i(TAG, "Call request confirmed for contact id=" + c.id + " mode=" + (voice ? "voice" : "video")
+                + " allowDial=" + allowDial);
         failedState = false;
         Toast.makeText(this, "正在找「" + displayName(c) + "」…", Toast.LENGTH_SHORT).show();
-        TtsSpeaker.get(this).speak("好的，正在给" + displayName(c) + "打视频，请稍等。");
+        TtsSpeaker.get(this).speak("好的，正在给" + displayName(c) + (voice ? "打语音" : "打视频") + "，请稍等。");
         final Contact target = c;
+        final String callMode = voice ? PolicyEngine.MODE_VOICE : PolicyEngine.MODE_VIDEO;
         new Thread(() -> {
-            AgentEngine.Result r = AgentEngine.execute(getApplicationContext(), target, allowDial,
+            AgentEngine.Result r = AgentEngine.execute(getApplicationContext(), target, allowDial, callMode,
                     result -> handler.post(() -> onAgentFinished(result)));
         }, "agent-run").start();
     }
@@ -634,7 +1239,7 @@ public class FloatingDotService extends Service {
 
     private void onAgentFinished(AgentEngine.Result r) {
         if (dead) return;
-        Log.i(TAG, "Video run finished status=" + r.status + " message=" + r.message
+        Log.i(TAG, "Call run finished mode=" + r.mode + " status=" + r.status + " message=" + r.message
                 + " error=" + r.error + " actions=" + r.actions);
         boolean failed = AgentEngine.STATUS_FAILED.equals(r.status) || AgentEngine.STATUS_ABORTED.equals(r.status);
         failedState = failed;
@@ -660,6 +1265,7 @@ public class FloatingDotService extends Service {
         setVis(panelView, View.GONE);
         setVis(contactsView, View.GONE);
         setVis(confirmView, View.GONE);
+        setVis(voiceView, View.GONE);
     }
 
     private void doRestoreAfterCapture() {
@@ -669,6 +1275,7 @@ public class FloatingDotService extends Service {
         setVis(panelView, View.VISIBLE);
         setVis(contactsView, View.VISIBLE);
         setVis(confirmView, View.VISIBLE);
+        setVis(voiceView, View.VISIBLE);
     }
 
     private void setVis(View v, int vis) {
